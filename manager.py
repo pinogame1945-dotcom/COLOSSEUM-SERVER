@@ -6,10 +6,11 @@ import json
 import os
 import shutil
 import time
+from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 RELEASE = os.path.basename(os.path.dirname(os.path.realpath(__file__)))
 LOCK = Lock()
 PREVIOUS = None
@@ -32,6 +33,19 @@ def cpu():
             return None
         return round(max(0, min(100, 100*(1-(now[1]-old[1])/(now[0]-old[0])))), 1)
 
+def network():
+    result = []
+    with open("/proc/net/dev", encoding="utf-8") as f:
+        for line in f:
+            if ":" not in line:
+                continue
+            name, raw = line.split(":", 1)
+            name = name.strip()
+            values = raw.split()
+            if name != "lo" and len(values) >= 16:
+                result.append(dict(name=name, rx_bytes=int(values[0]), tx_bytes=int(values[8])))
+    return result
+
 def status():
     m = memory()
     d = shutil.disk_usage("/")
@@ -41,7 +55,10 @@ def status():
                 memory_total=m["MemTotal"], memory_used=m["MemTotal"]-m["MemAvailable"],
                 swap_total=m["SwapTotal"], swap_used=m["SwapTotal"]-m["SwapFree"],
                 disk_total=d.total, disk_used=d.used, disk_free=d.free,
-                uptime_seconds=uptime, load=list(os.getloadavg()))
+                uptime_seconds=uptime, load=list(os.getloadavg()),
+                network=network(), sample_monotonic=time.monotonic(),
+                server_time=datetime.now(timezone(timedelta(hours=9))).isoformat(timespec="seconds"),
+                manager_pid=os.getpid(), process_count=sum(x.isdecimal() for x in os.listdir("/proc")))
 
 PAGE = """<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -53,12 +70,16 @@ body{margin:0 auto;max-width:680px;padding:20px}h1{font-size:22px;margin:0 0 4px
 .card{background:#1a2230;border:1px solid #344052;border-radius:12px;padding:16px;min-width:0}.label{font-size:12px;color:#9fadc2;letter-spacing:.08em}
 .val{font-size:22px;font-weight:650;margin:9px 0;overflow-wrap:anywhere}.detail{font-size:12px;color:#a7b4c8}
 progress{width:100%;height:8px;accent-color:#81a9eb}.wide{grid-column:1/-1}#connection{margin:16px 0;color:#a7b4c8}
-</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.2.0 / MONITOR</div>
+canvas{width:100%;height:120px;display:block;margin:12px 0 4px}.netrow{padding:10px 0;border-top:1px solid #344052;font-size:13px;overflow-wrap:anywhere}.legend{font-size:12px;color:#a7b4c8}.legend b{color:#81a9eb}.legend strong{color:#6dd6ad}
+</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.2.1 / MONITOR</div>
 <div class="grid">
 <div class="card"><div class="label">CPU</div><div class="val" id="cpu">--</div><progress id="cp" max="100"></progress><div class="detail" id="cores"></div></div>
 <div class="card"><div class="label">MEMORY</div><div class="val" id="mem">--</div><progress id="mp" max="100"></progress><div class="detail" id="mt"></div></div>
 <div class="card"><div class="label">DISK</div><div class="val" id="disk">--</div><progress id="dp" max="100"></progress><div class="detail" id="dt"></div></div>
 <div class="card"><div class="label">SWAP</div><div class="val" id="swap">--</div><progress id="sp" max="100"></progress><div class="detail" id="st"></div></div>
+<div class="card wide"><div class="label">RESOURCE HISTORY / 直近約3分</div><canvas id="history" width="560" height="120" aria-label="CPUとメモリの使用率"></canvas><div class="legend"><b>CPU</b> / <strong>MEMORY</strong> ・0〜100%・画面を開いている間のみ</div></div>
+<div class="card wide"><div class="label">NETWORK / インターフェース別</div><div id="network" class="detail">計測中</div><div class="detail">VPNと物理NICを合算しない</div></div>
+<div class="card wide"><div class="label">SERVER / JST</div><div class="val" id="clock">--</div><div class="detail" id="processes"></div></div>
 <div class="card wide"><div class="label">UPTIME</div><div class="val" id="uptime">--</div><div class="detail" id="load"></div></div></div>
 <p><a id="deploy" style="color:#81a9eb" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
 <script>
@@ -66,6 +87,29 @@ document.getElementById('deploy').href='http://'+location.hostname+':8766/';
 const el=id=>document.getElementById(id), set=(id,v)=>el(id).textContent=v;
 const gib=n=>(n/1073741824).toFixed(2)+' GiB';
 function meter(id,v,t){el(id).value=t?100*v/t:0;}
+const history=[];let lastNetwork=null;
+function chart(s){
+ history.push([s.cpu_percent,100*s.memory_used/s.memory_total]);if(history.length>60)history.shift();
+ const c=el('history'),x=c.getContext('2d'),w=c.width,h=c.height;
+ x.clearRect(0,0,w,h);x.strokeStyle='#344052';x.lineWidth=1;
+ for(let i=0;i<=4;i++){x.beginPath();x.moveTo(0,i*(h-2)/4+1);x.lineTo(w,i*(h-2)/4+1);x.stroke();}
+ ['#81a9eb','#6dd6ad'].forEach((color,k)=>{
+ x.strokeStyle=color;x.lineWidth=2;x.beginPath();let started=false;
+ history.forEach((point,i)=>{if(point[k]===null){started=false;return;}const px=i*(w-2)/59+1,py=h-1-Math.max(0,Math.min(100,point[k]))*(h-2)/100;if(started)x.lineTo(px,py);else x.moveTo(px,py);started=true;});x.stroke();
+ });
+}
+function bytes(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GiB':n>=1048576?(n/1048576).toFixed(2)+' MiB':n>=1024?(n/1024).toFixed(1)+' KiB':Math.round(n)+' B';}
+function net(s){
+ const box=el('network');box.replaceChildren();
+ const dt=lastNetwork?s.sample_monotonic-lastNetwork.t:0;
+ for(const n of s.network){
+ const old=lastNetwork?.items.find(v=>v.name===n.name);
+ const rate=old&&dt>0&&n.rx_bytes>=old.rx_bytes&&n.tx_bytes>=old.tx_bytes?' / '+bytes((n.rx_bytes-old.rx_bytes)/dt)+'/s ↓ '+bytes((n.tx_bytes-old.tx_bytes)/dt)+'/s ↑':' / 計測中';
+ const row=document.createElement('div');row.className='netrow';row.textContent=n.name+' | ↓ '+bytes(n.rx_bytes)+' ↑ '+bytes(n.tx_bytes)+rate;box.append(row);
+ }
+ if(!s.network.length)box.textContent='インターフェースなし';
+ lastNetwork={t:s.sample_monotonic,items:s.network};
+}
 async function refresh(){
 try{
  const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
@@ -76,6 +120,7 @@ try{
  set('swap',gib(s.swap_used));meter('sp',s.swap_used,s.swap_total);set('st','/ '+gib(s.swap_total));
  const u=s.uptime_seconds;set('uptime',Math.floor(u/86400)+'日 '+Math.floor(u%86400/3600)+'時間 '+Math.floor(u%3600/60)+'分');
  set('load','Load average: '+s.load.map(x=>x.toFixed(2)).join(' / '));
+ chart(s);net(s);set('clock',s.server_time.replace('T',' ').slice(0,19));set('processes','MANAGER: RUNNING / PID '+s.manager_pid+' / '+s.process_count+' processes');
  set('connection','ONLINE / '+s.version+' / '+s.release.slice(0,12)+' / '+new Date().toLocaleTimeString());
 }catch(e){set('connection','OFFLINE / 更新失敗');}
 finally{setTimeout(refresh,3000);}
