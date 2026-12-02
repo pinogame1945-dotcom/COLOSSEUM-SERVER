@@ -25,7 +25,7 @@ class Bridge:
         self.db.execute("CREATE TABLE IF NOT EXISTS extension_jobs(id TEXT PRIMARY KEY,tab INTEGER NOT NULL)")
         self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic resend' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING','QUEUED','READY')")
         self.db.commit()
-        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={}
+        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={}
     def row(self,i):
         r=self.db.execute("SELECT * FROM jobs WHERE id=?",(i,)).fetchone()
         return dict(r) if r else None
@@ -39,6 +39,7 @@ class Bridge:
             if j["deadline"] and time.time()>j["deadline"]:
                 self.update(j["id"],state="UNCERTAIN",detail="timeout; no automatic resend")
                 self.candidates.pop(j["id"],None)
+                self.missing_since.pop(j["id"],None)
     def state(self):
         self.expire()
         online=self.epoch is not None and time.monotonic()-self.seen<15
@@ -57,14 +58,26 @@ class Bridge:
             self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='extension connection changed before approval' WHERE state='DRAFT'")
             self.db.commit()
             self.candidates.clear()
+            self.missing_since.clear()
         self.epoch=epoch;self.tabs=tabs;self.seen=time.monotonic()
         self.expire()
         result=[]
         for j in self.active():
             i=j["id"];t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
             candidates=tabs[j["agent"]]
+            # Chrome may omit a tab while its navigation is pending.
+            # Only a previously issued post can wait; no new mutation is authorized.
+            if j["state"]=="WAITING" and t and not candidates:
+                self.candidates.pop(i,None)
+                since=self.missing_since.setdefault(i,time.monotonic())
+                if time.monotonic()-since<15:
+                    self.update(i,detail="投稿操作済み。タブ遷移の確定待ち")
+                    continue
+            self.missing_since.pop(i,None)
             if len(candidates)!=1 or not t or candidates[0]["tab"]!=t["tab"]:
-                self.update(i,state="UNCERTAIN",detail="target tab missing, changed or ambiguous");continue
+                self.update(i,state="UNCERTAIN",detail="target tab missing, changed or ambiguous")
+                self.candidates.pop(i,None)
+                continue
             current=candidates[0]["url"]
             if current!=j["url"] and not (j["state"] in ("SENDING","WAITING") and home(j["url"]) and not home(current) and not j["marker"] and not j["post"]):
                 self.update(i,state="UNCERTAIN",detail="thread changed");continue
@@ -103,6 +116,7 @@ class Bridge:
             if op=="stop" and j["state"] in ("DRAFT","QUEUED","DRAFTING","READY","WAITING","SENDING","UNCERTAIN"):
                 self.update(i,state="STOPPED",detail="追跡停止。発行済み操作は取り消さない")
                 self.candidates.pop(i,None)
+                self.missing_since.pop(i,None)
             return self.state()
         a=d.get("agent");u=d.get("url");tab=d.get("tab")
         t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
@@ -230,7 +244,14 @@ def test():
         ext("ext_begin_send")
         reject(lambda:ext("ext_begin_send"))
         ext("ext_sent",result=dict(status="sent_click"))
+        # Pending navigation may temporarily hide the selected tab.
+        def empty_scan():
+            return b.command(dict(op="ext_scan",epoch=epoch,tabs=[]),True)
+        assert empty_scan()["jobs"]==[]
+        assert b.row(i)["state"]=="WAITING"
+        reject(lambda:ext("ext_begin_send"))
         u="https://chatgpt.com/c/abc";scan()
+        assert i not in b.missing_since
         r=dict(status="ok",url=u,marker="post",replyId="reply",reply="answer",matched=True,complete=True,busy=False)
         ext("ext_observe",result=dict(r,marker="",reply="stale"))
         assert b.row(i)["post"] is None and b.row(i)["reply"] is None
@@ -260,6 +281,26 @@ def test():
         scan()
         assert b.row(i)["state"]=="UNCERTAIN"
         reject(lambda:ext("ext_claim"))
+        b.command(dict(op="stop",id=i))
+        i="e"*32
+        b.command(dict(op="draft",id=i,agent=a,text="missing test"))
+        b.command(dict(op="approve",id=i))
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="post"))
+        ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+        empty_scan()
+        b.missing_since[i]=time.monotonic()-16
+        empty_scan()
+        assert b.row(i)["state"]=="UNCERTAIN"
+        reject(lambda:ext("ext_begin_send"))
+        scan()
+        b.command(dict(op="stop",id=i))
+        i="f"*32
+        b.command(dict(op="draft",id=i,agent=a,text="wrong tab test"))
+        b.command(dict(op="approve",id=i))
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="post"))
+        ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+        b.command(dict(op="ext_scan",epoch=epoch,tabs=[dict(agent=a,url=u,tab=2)]),True)
+        assert b.row(i)["state"]=="UNCERTAIN"
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
