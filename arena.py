@@ -42,16 +42,16 @@ def init():
     with connection() as c:
         c.executescript("""
         PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),state TEXT NOT NULL,remaining INTEGER NOT NULL,turn INTEGER NOT NULL,run TEXT NOT NULL);
-        INSERT OR IGNORE INTO control VALUES(1,'IDLE',0,0,'');
+        CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),state TEXT NOT NULL,remaining INTEGER NOT NULL,turn INTEGER NOT NULL,run TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0);
+        INSERT OR IGNORE INTO control VALUES(1,'IDLE',0,0,'',0);
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL,speaker TEXT NOT NULL,body TEXT NOT NULL,created TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY);
         """)
         # Never silently resume work after a service restart.
-        c.execute("UPDATE control SET state='INTERRUPTED',remaining=0 WHERE state='RUNNING'")
+        c.execute("UPDATE control SET state='INTERRUPTED',remaining=0,revision=revision+1 WHERE state='RUNNING'")
 
 def state(c):
-    return dict(c.execute("SELECT state,remaining,turn,run FROM control WHERE id=1").fetchone())
+    return dict(c.execute("SELECT state,remaining,turn,run,revision FROM control WHERE id=1").fetchone())
 
 def append(c,run,speaker,body):
     c.execute("INSERT INTO messages(run,speaker,body,created) VALUES(?,?,?,?)",(run,speaker,body,stamp()))
@@ -83,15 +83,15 @@ def command(data):
             if s["state"]=="RUNNING": raise RuntimeError("Already running")
             run=secrets.token_hex(12)
             append(c,run,"YOU",body.strip())
-            c.execute("UPDATE control SET state='RUNNING',remaining=?,turn=0,run=? WHERE id=1",(turns,run))
+            c.execute("UPDATE control SET state='RUNNING',remaining=?,turn=0,run=?,revision=revision+1 WHERE id=1",(turns,run))
         elif kind=="stop":
             if s["state"]=="RUNNING":
-                c.execute("UPDATE control SET state='STOPPED',remaining=0 WHERE id=1")
+                c.execute("UPDATE control SET state='STOPPED',remaining=0,revision=revision+1 WHERE id=1")
                 append(c,s["run"],"SYSTEM","Stopped by user")
         elif kind=="next":
             if s["state"] not in ("WAITING","STOPPED","INTERRUPTED") or not s["run"]: raise RuntimeError("No paused run")
             if s["turn"]>=6: raise RuntimeError("Six-turn safety limit reached; start a new run")
-            c.execute("UPDATE control SET state='RUNNING',remaining=1 WHERE id=1")
+            c.execute("UPDATE control SET state='RUNNING',remaining=1,revision=revision+1 WHERE id=1")
         c.execute("INSERT INTO requests VALUES(?)",(req,))
         c.commit()
     WAKE.set()
@@ -118,7 +118,7 @@ def step():
         left=s["remaining"]-1
         turn=s["turn"]+1
         mode="RUNNING" if left>0 and turn<6 else ("COMPLETE" if turn>=6 else "WAITING")
-        c.execute("UPDATE control SET state=?,remaining=?,turn=? WHERE id=1",(mode,max(0,left) if mode=="RUNNING" else 0,turn))
+        c.execute("UPDATE control SET state=?,remaining=?,turn=?,revision=revision+1 WHERE id=1",(mode,max(0,left) if mode=="RUNNING" else 0,turn))
         c.commit()
     return True
 
