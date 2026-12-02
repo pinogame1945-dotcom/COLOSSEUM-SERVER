@@ -23,28 +23,58 @@ class Bridge:
         self.db.row_factory=sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,agent TEXT NOT NULL,prompt TEXT NOT NULL,state TEXT NOT NULL,url TEXT,marker TEXT,post TEXT,reply_id TEXT,reply TEXT,deadline REAL,detail TEXT,created REAL NOT NULL)""")
         self.db.execute("CREATE TABLE IF NOT EXISTS extension_jobs(id TEXT PRIMARY KEY,tab INTEGER NOT NULL)")
-        self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic retry' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING')")
+        self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic resend' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING','QUEUED','READY')")
         self.db.commit()
-        self.seen={}
+        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={}
     def row(self,i):
         r=self.db.execute("SELECT * FROM jobs WHERE id=?",(i,)).fetchone()
         return dict(r) if r else None
     def update(self,i,**kw):
         self.db.execute("UPDATE jobs SET "+",".join(k+"=?" for k in kw)+" WHERE id=?",(*kw.values(),i))
         self.db.commit()
+    def active(self):
+        return [dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE state IN ('QUEUED','DRAFTING','READY','SENDING','WAITING')")]
+    def expire(self):
+        for j in self.active():
+            if j["deadline"] and time.time()>j["deadline"]:
+                self.update(j["id"],state="UNCERTAIN",detail="timeout; no automatic resend")
+                self.candidates.pop(j["id"],None)
     def state(self):
-        return {"ok":True,"mode":"extension","tabs":{a:int(time.monotonic()-self.seen.get(a,-1e9)<300) for a in AGENTS},"jobs":[dict(r) for r in self.db.execute("SELECT id,agent,prompt,state,reply,detail,created FROM jobs ORDER BY created DESC LIMIT 12")]}
+        self.expire()
+        online=self.epoch is not None and time.monotonic()-self.seen<15
+        return {"ok":True,"mode":"extension-auto","online":online,"tabs":{a:len(t) if online else 0 for a,t in self.tabs.items()},"jobs":[dict(r) for r in self.db.execute("SELECT id,agent,prompt,state,reply,detail,created FROM jobs ORDER BY created DESC LIMIT 12")]}
+    def scan(self,d):
+        epoch=d.get("epoch");rows=d.get("tabs")
+        if not isinstance(epoch,str) or not re.fullmatch("[a-f0-9-]{36}",epoch) or not isinstance(rows,list) or len(rows)>100:raise ValueError("Invalid scan")
+        tabs={a:[] for a in AGENTS};ids=set()
+        for t in rows:
+            a=t.get("agent");u=t.get("url");tab=t.get("tab")
+            if a not in AGENTS or not route(a,u) or type(tab)!=int or tab<0 or tab in ids:raise ValueError("Invalid tab")
+            ids.add(tab);tabs[a].append(dict(tab=tab,url=u))
+        if self.epoch!=epoch:
+            for j in self.active():
+                self.update(j["id"],state="UNCERTAIN",detail="extension connection changed; no automatic resend")
+            self.candidates.clear()
+        self.epoch=epoch;self.tabs=tabs;self.seen=time.monotonic()
+        self.expire()
+        result=[]
+        for j in self.active():
+            i=j["id"];t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
+            candidates=tabs[j["agent"]]
+            if len(candidates)!=1 or not t or candidates[0]["tab"]!=t["tab"]:
+                self.update(i,state="UNCERTAIN",detail="target tab missing, changed or ambiguous");continue
+            current=candidates[0]["url"]
+            if current!=j["url"] and not (j["state"] in ("SENDING","WAITING") and home(j["url"]) and not home(current) and not j["marker"] and not j["post"]):
+                self.update(i,state="UNCERTAIN",detail="thread changed");continue
+            result.append(dict(id=i,agent=j["agent"],prompt=j["prompt"],state=j["state"],url=j["url"],current=current,marker=j["marker"],tab=t["tab"]))
+        return {"ok":True,"jobs":result}
     def command(self,d,ext=False):
+        self.expire()
         op=d.get("op")
         if not ext and op=="state":return self.state()
-        if ext:
-            a=d.get("agent");u=d.get("url");tab=d.get("tab")
-            if a not in AGENTS or not route(a,u) or type(tab)!=int or tab<0:raise ValueError("Unsupported tab")
-            self.seen[a]=time.monotonic()
-            if op=="ext_jobs":
-                rows=self.db.execute("""SELECT j.id,j.agent,j.prompt,j.state,j.url,j.marker,e.tab FROM jobs j LEFT JOIN extension_jobs e ON j.id=e.id WHERE j.agent=? AND j.state='WAITING' AND (e.tab IS NULL OR e.tab=?) ORDER BY j.created DESC LIMIT 1""",(a,tab))
-                return {"ok":True,"jobs":[dict(r) for r in rows]}
-        elif op not in ("draft","approve","stop"):raise ValueError("Invalid operation")
+        if ext and op=="ext_scan":return self.scan(d)
+        if ext and (d.get("epoch")!=self.epoch or self.epoch is None or time.monotonic()-self.seen>=15):raise ValueError("Extension offline")
+        if not ext and op not in ("draft","approve","stop"):raise ValueError("Invalid operation")
         i=d.get("id")
         if not isinstance(i,str) or not re.fullmatch("[a-f0-9]{32}",i):raise ValueError("Invalid ID")
         j=self.row(i)
@@ -54,112 +84,140 @@ class Bridge:
             if j:
                 if (j["agent"],j["prompt"])!=(a,p):raise ValueError("ID reused")
                 return self.state()
-            if self.db.execute("SELECT 1 FROM jobs WHERE agent=? AND state IN ('DRAFT','WAITING','SENDING','UNCERTAIN','DRAFTING')",(a,)).fetchone():raise ValueError("Resolve existing job first")
-            self.db.execute("INSERT INTO jobs(id,agent,prompt,state,created,detail) VALUES(?,?,?,'DRAFT',?,?)",(i,a,p,time.time(),"拡張機能への受渡し許可待ち"))
-            self.db.commit()
+            if self.db.execute("SELECT 1 FROM jobs WHERE agent=? AND state IN ('DRAFT','QUEUED','DRAFTING','READY','WAITING','SENDING','UNCERTAIN')",(a,)).fetchone():raise ValueError("Resolve existing job first")
+            if self.epoch is None or time.monotonic()-self.seen>=15 or len(self.tabs[a])!=1:raise ValueError("Open exactly one supported conversation tab for this AI")
+            t=self.tabs[a][0]
+            with self.db:
+                self.db.execute("INSERT INTO jobs(id,agent,prompt,state,created,url,detail) VALUES(?,?,?,'DRAFT',?,?,?)",(i,a,p,time.time(),t["url"],"投稿許可待ち"))
+                self.db.execute("INSERT INTO extension_jobs VALUES(?,?)",(i,t["tab"]))
             return self.state()
         if not j:raise ValueError("Job not found")
         if not ext:
-            if op=="approve" and j["state"]=="DRAFT":self.update(i,state="WAITING",detail="許可済み。対象AIタブで拡張機能を開いて下書き入力")
-            if op=="stop" and j["state"] in ("DRAFT","WAITING","SENDING","UNCERTAIN","DRAFTING"):self.update(i,state="STOPPED",detail="追跡停止。ブラウザは変更しない")
+            if op=="approve" and j["state"]=="DRAFT":
+                t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
+                if self.epoch is None or time.monotonic()-self.seen>=15 or not t or self.tabs[j["agent"]]!=[dict(tab=t["tab"],url=j["url"])]:
+                    self.update(i,state="UNCERTAIN",detail="target changed before approval")
+                else:self.update(i,state="QUEUED",deadline=time.time()+300,detail="投稿許可済み。処理待ち")
+            if op=="stop" and j["state"] in ("DRAFT","QUEUED","DRAFTING","READY","WAITING","SENDING","UNCERTAIN"):
+                self.update(i,state="STOPPED",detail="追跡停止。発行済み操作は取り消さない")
+                self.candidates.pop(i,None)
             return self.state()
-        if j["agent"]!=a:raise ValueError("Wrong agent")
+        a=d.get("agent");u=d.get("url");tab=d.get("tab")
         t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
+        if a!=j["agent"] or not route(a,u) or not t or type(tab)!=int or t["tab"]!=tab or self.tabs[a]!=[dict(tab=tab,url=u)]:raise ValueError("Wrong tab")
+        if op=="ext_fail":
+            if j["state"] in ("QUEUED","DRAFTING","READY","SENDING","WAITING"):
+                self.update(i,state="UNCERTAIN",detail="browser operation uncertain; no automatic resend")
+                self.candidates.pop(i,None)
+            return {"ok":True}
         if op=="ext_claim":
-            if j["state"]!="WAITING" or t:raise ValueError("Already claimed")
-            with self.db:
-                self.db.execute("INSERT INTO extension_jobs VALUES(?,?)",(i,tab))
-                self.db.execute("UPDATE jobs SET state='SENDING',url=?,detail=? WHERE id=?",(u,"下書き入力処理中（送信は手動）",i))
+            if j["state"]!="QUEUED" or u!=j["url"]:raise ValueError("Not queued")
+            self.update(i,state="DRAFTING",detail="入力中")
             return {"ok":True,"prompt":j["prompt"]}
-        if not t or t["tab"]!=tab:raise ValueError("Wrong tab")
+        if op=="ext_begin_send":
+            if j["state"]!="READY" or u!=j["url"]:raise ValueError("Not ready")
+            # Persist intent before the only permitted click.
+            self.update(i,state="SENDING",detail="投稿処理中。自動再送なし")
+            return {"ok":True,"prompt":j["prompt"],"marker":j["marker"]}
         r=d.get("result")
         if not isinstance(r,dict):raise ValueError("Invalid result")
         if op=="ext_draft":
-            if j["state"]!="SENDING":raise ValueError("Wrong state")
+            if j["state"]!="DRAFTING":raise ValueError("Wrong state")
             marker=r.get("marker")
             if r.get("status")=="filled" and r.get("url")==j["url"]==u and isinstance(marker,str) and len(marker)<=512:
-                self.update(i,state="WAITING",marker=marker,detail="下書き入力済み。ブラウザで手動送信し、回答完成後に拡張機能から取り込み")
-            else:self.update(i,state="UNCERTAIN",detail="下書き確認失敗。自動再試行なし")
+                self.update(i,state="READY",marker=marker,detail="入力確認済み")
+            else:self.update(i,state="UNCERTAIN",detail="下書き確認失敗。再送なし")
             return {"ok":True}
-        if op=="ext_reply":
-            if j["state"]!="WAITING" or j["marker"] is None:raise ValueError("Draft not confirmed")
-            if not (j["url"]==u or (home(j["url"]) and not home(u) and not j["marker"])):raise ValueError("Thread changed")
+        if op=="ext_sent":
+            if j["state"]!="SENDING":raise ValueError("Wrong state")
+            if r.get("status")=="sent_click":self.update(i,state="WAITING",detail="投稿操作済み。回答確認中")
+            else:self.update(i,state="UNCERTAIN",detail="投稿確認失敗。再送なし")
+            return {"ok":True}
+        if op=="ext_observe":
+            if j["state"]!="WAITING" or j["marker"] is None:raise ValueError("Not waiting")
+            if r.get("status") in ("origin","route_not_supported","artifact_not_supported","response_ambiguous","thread_changed"):
+                self.update(i,state="UNCERTAIN",detail=r["status"]);return {"ok":True}
+            if r.get("status")!="ok" or r.get("url")!=u:
+                self.candidates.pop(i,None);return {"ok":True}
             marker=r.get("marker");reply=r.get("reply");rid=r.get("replyId")
-            if not (r.get("status")=="ok" and r.get("url")==u and r.get("matched") is True and r.get("complete") is True and r.get("busy") is False and isinstance(marker,str) and 0<len(marker)<=512 and marker!=j["marker"] and isinstance(rid,str) and 0<len(rid)<=512 and rid!=marker and isinstance(reply,str) and 0<len(reply)<=64000):raise ValueError("Reply not verified")
-            self.update(i,state="COMPLETE",url=u,post=marker,reply_id=rid,reply=reply,detail="ユーザー操作による回答取り込み")
-            return {"ok":True}
+            if not isinstance(marker,str) or not marker or marker==j["marker"]:
+                self.candidates.pop(i,None);return {"ok":True}
+            if len(marker)>512 or r.get("matched") is not True or (j["post"] and j["post"]!=marker):
+                self.update(i,state="UNCERTAIN",detail="unexpected post");return {"ok":True}
+            if j["url"]!=u and not (home(j["url"]) and not home(u) and not j["marker"] and not j["post"]):
+                self.update(i,state="UNCERTAIN",detail="thread changed");return {"ok":True}
+            self.update(i,url=u,post=marker,detail="投稿確認済み。回答待ち")
+            if r.get("complete") is not True or r.get("busy") is not False or not isinstance(rid,str) or not rid or len(rid)>512 or rid==marker or not isinstance(reply,str) or not reply:
+                self.candidates.pop(i,None);return {"ok":True}
+            if len(reply)>64000:
+                self.update(i,state="UNCERTAIN",detail="reply exceeds limit");return {"ok":True}
+            candidate=(u,marker,rid,reply)
+            old=self.candidates.get(i)
+            if not old or old[0]!=candidate:
+                self.candidates[i]=(candidate,time.monotonic());return {"ok":True}
+            if time.monotonic()-old[1]<1:return {"ok":True}
+            self.update(i,state="COMPLETE",reply_id=rid,reply=reply,detail="投稿・回答照合完了")
+            self.candidates.pop(i,None);return {"ok":True}
         raise ValueError("Invalid extension operation")
-class Handler(socketserver.StreamRequestHandler):
-    def handle(self):
-        self.connection.settimeout(8)
-        try:
-            raw=self.rfile.readline(MAX+1)
-            if len(raw)>MAX or not raw.endswith(b"\n"):raise ValueError("Invalid request")
-            d=json.loads(raw)
-            if not isinstance(d,dict):raise ValueError("Invalid request")
-            _,uid,_=struct.unpack("3i",self.connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
-            ext=str(d.get("op","")).startswith("ext_")
-            if ext and uid!=os.getuid():raise ValueError("Extension peer rejected")
-            r=self.server.bridge.command(d,ext)
-        except ValueError as e:r={"ok":False,"error":str(e)}
-        except Exception:r={"ok":False,"error":"Bridge operation failed"}
-        try:self.wfile.write(json.dumps(r,ensure_ascii=False).encode()+b"\n")
-        except OSError:pass
-def server():
-    p=Path(SOCK)
-    if p.exists():
-        if not p.is_socket():raise RuntimeError("Invalid socket")
-        p.unlink()
-    try:
-        with socketserver.UnixStreamServer(SOCK,Handler) as s:
-            os.chmod(SOCK,0o660)
-            s.bridge=Bridge()
-            s.serve_forever()
-    finally:p.unlink(missing_ok=True)
 def native():
     if len(sys.argv)<2 or sys.argv[1]!=ORIGIN:raise SystemExit("Origin rejected")
     f=sys.stdin.buffer
-    header=f.read(4)
-    if len(header)!=4:return
-    n=struct.unpack("=I",header)[0]
-    if not 0<n<=MAX:raise SystemExit("Invalid frame")
-    raw=f.read(n)
-    if len(raw)!=n:raise SystemExit("Incomplete frame")
-    try:
-        d=json.loads(raw)
-        if not isinstance(d,dict) or d.get("op") not in ("ext_jobs","ext_claim","ext_draft","ext_reply"):raise ValueError("Invalid operation")
-        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
-            s.settimeout(8);s.connect(SOCK)
-            s.sendall(json.dumps(d,ensure_ascii=False).encode()+b"\n")
-            with s.makefile("rb") as sf:r=json.loads(sf.readline(MAX+1))
-    except Exception:r={"ok":False,"error":"Local bridge unavailable or invalid request"}
-    data=json.dumps(r,ensure_ascii=False).encode()
-    sys.stdout.buffer.write(struct.pack("=I",len(data))+data);sys.stdout.buffer.flush()
+    while True:
+        header=f.read(4)
+        if len(header)!=4:return
+        n=struct.unpack("=I",header)[0]
+        if not 0<n<=MAX:raise SystemExit("Invalid frame")
+        raw=f.read(n)
+        if len(raw)!=n:raise SystemExit("Incomplete frame")
+        try:
+            d=json.loads(raw)
+            if not isinstance(d,dict) or d.get("op") not in ("ext_scan","ext_claim","ext_draft","ext_begin_send","ext_sent","ext_observe","ext_fail"):raise ValueError("Invalid operation")
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+                sock.settimeout(8);sock.connect(SOCK)
+                sock.sendall(json.dumps(d,ensure_ascii=False).encode()+b"\n")
+                with sock.makefile("rb") as sf:r=json.loads(sf.readline(MAX+1))
+        except Exception:r={"ok":False,"error":"Local bridge unavailable"}
+        data=json.dumps(r,ensure_ascii=False).encode()
+        sys.stdout.buffer.write(struct.pack("=I",len(data))+data);sys.stdout.buffer.flush()
 def test():
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         b=Bridge(Path(tmp)/"test.db");i="a"*32;a="ChatGPT";u="https://chatgpt.com/"
+        epoch="a"*8+"-"+"b"*4+"-"+"c"*4+"-"+"d"*4+"-"+"e"*12
+        def scan():return b.command(dict(op="ext_scan",epoch=epoch,tabs=[dict(agent=a,url=u,tab=1)]),True)
+        def ext(op,**kw):return b.command(dict(op=op,id=i,agent=a,url=u,tab=1,epoch=epoch,**kw),True)
+        def reject(fn):
+            try:fn()
+            except ValueError:return
+            raise AssertionError("invalid transition accepted")
+        scan()
+        b.command(dict(op="draft",id=i,agent=a,text="hello"))
+        reject(lambda:ext("ext_claim"))
+        b.command(dict(op="approve",id=i))
+        assert scan()["jobs"][0]["state"]=="QUEUED"
+        ext("ext_claim")
+        reject(lambda:ext("ext_claim"))
+        ext("ext_draft",result=dict(status="filled",url=u,marker=""))
+        ext("ext_begin_send")
+        reject(lambda:ext("ext_begin_send"))
+        ext("ext_sent",result=dict(status="sent_click"))
+        u="https://chatgpt.com/c/abc";scan()
+        r=dict(status="ok",url=u,marker="post",replyId="reply",reply="answer",matched=True,complete=True,busy=False)
+        ext("ext_observe",result=r)
+        assert b.row(i)["state"]=="WAITING"
+        b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
+        ext("ext_observe",result=r)
+        assert b.row(i)["state"]=="COMPLETE"
+        i="b"*32
         b.command(dict(op="draft",id=i,agent=a,text="hello"))
         b.command(dict(op="approve",id=i))
-        def ext(op,**kw):return b.command(dict(op=op,id=i,agent=a,url=u,tab=1,**kw),True)
-        assert len(ext("ext_jobs")["jobs"])==1
-        ext("ext_claim")
-        try:ext("ext_claim")
-        except ValueError:pass
-        else:raise AssertionError("duplicate claim")
-        ext("ext_draft",result=dict(status="filled",url=u,marker=""))
-        u="https://chatgpt.com/c/abc"
-        r=dict(status="ok",url=u,marker="post",replyId="reply",reply="answer",matched=True,complete=True,busy=False)
-        try:ext("ext_reply",result=dict(r,matched=False))
-        except ValueError:pass
-        else:raise AssertionError("mismatched reply")
-        ext("ext_reply",result=r)
-        assert b.row(i)["state"]=="COMPLETE"
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="post"))
+        ext("ext_begin_send")
+        epoch="f"*36;scan()
+        assert b.row(i)["state"]=="UNCERTAIN"
+        reject(lambda:ext("ext_begin_send"))
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
-    print("Extension bridge offline regression PASS")
-if __name__=="__main__":
-    if sys.argv[1:]==["--server"]:server()
-    elif sys.argv[1:]==["--test"]:test()
-    else:native()
+    print("Extension automated relay offline regression PASS")
+
