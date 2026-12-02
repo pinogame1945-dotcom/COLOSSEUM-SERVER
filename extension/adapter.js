@@ -1,7 +1,7 @@
 /* Adapted from the Android v0.36.0 RelayScripts/ClaudeScripts structure.
  * One user-approved prompt only; no hidden endpoints, challenges or retries.
  * Requires unambiguous UI, thread, post and reply identities. */
-const adapter = ({agent,op,body="",expectedUrl="",baseline=""})=>{
+const adapter = ({agent,op,body="",expectedUrl="",baseline="",expiresAt=0})=>{
  const host=location.hostname, path=location.pathname;
  const g=agent==="ChatGPT", m=agent==="モガドール", c=agent==="Claude";
  const origin=g?["chatgpt.com","www.chatgpt.com"].includes(host):m?host==="muse.ai":c?host==="claude.ai":false;
@@ -123,6 +123,7 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline=""})=>{
  if(snap.status!=="ok")return snap;
  if(busy)return {status:"generating"};
  if(op==="draft"){
+   if(!Number.isFinite(expiresAt)||Date.now()>=expiresAt)return {status:"grant_expired"};
    if(norm(readEditor()))return {status:"draft_exists"};
    if(list(scope,"img,[role=progressbar],[aria-busy=true]").length||Array.from(scope.querySelectorAll("input[type=file]")).some(e=>e.files?.length))return {status:"attachment_or_busy"};
    editor.focus();
@@ -141,6 +142,7 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline=""})=>{
    if(snap.marker!==baseline||!match())return {status:"draft_or_post_changed"};
    const buttons=list(scope,"button").filter(e=>c?e.getAttribute("data-testid")==="chat-input-send":/^(send|send message|送信|メッセージを送信)$/i.test(label(e))||e.getAttribute("data-testid")==="send-button");
    if(buttons.length!==1||!usable(buttons[0]))return {status:"send_not_ready"};
+   if(!Number.isFinite(expiresAt)||Date.now()>=expiresAt)return {status:"grant_expired"};
    buttons[0].click();return {status:"sent_click"};
  }
  return {status:"invalid_op"};
