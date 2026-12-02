@@ -29,6 +29,8 @@ class Engine:
         s=self.slots[i]
         self.close(s)
         s["state"]="STARTING"
+        s["loads"]=None
+        s["error"]=""
         try:
             ctx=self.p.chromium.launch_persistent_context(
                 str(STATE/"profile"), executable_path=os.environ["CHROMIUM_EXECUTABLE"],
@@ -78,8 +80,11 @@ class Engine:
         return self.status()
     def tick(self):
         for s in self.slots.values():
-            if s["state"]=="RUNNING" and not s["ctx"].pages:
-                self.failed(s,RuntimeError("Browser closed"))
+            if s["state"]!="RUNNING": continue
+            try:
+                if not s["ctx"].pages: raise RuntimeError("Browser closed")
+            except Exception as exc:
+                self.failed(s,exc)
                 s["desired"]=False
     def status(self):
         return {"version":VERSION,"scope":"manual browser only","slots":[dict(slot=i,state=s["state"],desired=s["desired"],profile_loads=s["loads"],restarts=s["restarts"],error=s["error"],uptime_s=int(time.monotonic()-s["started"]) if s["state"]=="RUNNING" else 0) for i,s in self.slots.items()]}
@@ -116,6 +121,7 @@ class Engine:
             if pages:
                 index=pages.index(page) if page in pages else -1
                 s["page"]=pages[(index+1)%len(pages)]
+                s["page"].set_viewport_size({"width":s["width"],"height":s["height"]})
                 s["page"].bring_to_front()
         elif kind=="resize":
             w=integer("width",320,1200); h=integer("height",320,1200)
@@ -131,6 +137,7 @@ class Engine:
             pages=s["ctx"].pages
             if not pages: raise ValueError("No open tabs")
             s["page"]=pages[-1]
+            s["page"].set_viewport_size({"width":s["width"],"height":s["height"]})
         return s["page"].screenshot(timeout=5000,scale="css")
 
     def frame(self,i):
