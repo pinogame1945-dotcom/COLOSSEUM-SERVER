@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Explicit user-operated extension bridge. No browser launch or remote debugging."""
-import json, os, re, socket, socketserver, sqlite3, struct, sys, time
+import hashlib, json, os, re, socket, socketserver, sqlite3, struct, sys, time
 from pathlib import Path
 from urllib.parse import urlsplit
 SOCK="/run/colosseum-bridge/live.sock"
@@ -27,9 +27,113 @@ class Bridge:
         self.db.execute("CREATE TABLE IF NOT EXISTS conversation_catalog(id TEXT PRIMARY KEY,agent TEXT NOT NULL,url TEXT NOT NULL,created REAL NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS conversation_jobs(id TEXT PRIMARY KEY,conversation TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS conversation_current(agent TEXT PRIMARY KEY,conversation TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,title TEXT NOT NULL,created REAL NOT NULL,updated REAL NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS room_members(room TEXT NOT NULL,agent TEXT NOT NULL,url TEXT,PRIMARY KEY(room,agent))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS room_batches(id TEXT PRIMARY KEY,room TEXT NOT NULL,prompt TEXT NOT NULL,targets TEXT NOT NULL,created REAL NOT NULL)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS room_batches_room ON room_batches(room,created)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS room_jobs(id TEXT PRIMARY KEY,batch TEXT NOT NULL,room TEXT NOT NULL)")
         self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic resend' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING','QUEUED','READY')")
         self.db.commit()
-        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={};self.navigation={}
+        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={};self.navigation={};self.active_room=None
+    def members(self,i):
+        return {r["agent"]:r["url"] for r in self.db.execute("SELECT agent,url FROM room_members WHERE room=?",(i,))}
+    def room_ready(self,i,a):
+        if i!=self.active_room or self.epoch is None or time.monotonic()-self.seen>=15:return False
+        members=self.members(i)
+        if a not in members:return False
+        n=self.navigation.get(a)
+        if n and n.get("room")==i and n["state"]!="COMPLETE":return False
+        t=self.tabs[a]
+        return len(t)==1 and (t[0]["url"]==members[a] if members[a] else bool(n and n.get("room")==i and n["state"]=="COMPLETE" and home(t[0]["url"])))
+    def room_state(self,i=None,before=None):
+        self.expire()
+        online=self.epoch is not None and time.monotonic()-self.seen<15
+        rooms=[dict(r) for r in self.db.execute("SELECT id,title,created,updated FROM rooms ORDER BY updated DESC,id")]
+        result=dict(ok=True,mode="extension-auto",online=online,active_room=self.active_room,rooms=rooms)
+        if i is None:return result
+        if not isinstance(i,str) or not re.fullmatch("[a-f0-9]{32}",i):raise ValueError("Invalid room")
+        room=next((r for r in rooms if r["id"]==i),None)
+        if not room:raise ValueError("Room not found")
+        m=self.members(i)
+        room["members"]=[dict(agent=a,ready=self.room_ready(i,a),confirmed=bool(u),detail=(self.navigation[a]["detail"] if self.navigation.get(a,{}).get("room")==i else "")) for a,u in m.items()]
+        if before is not None and (type(before)!=int or before<1):raise ValueError("Invalid history cursor")
+        rows=list(self.db.execute("SELECT rowid AS cursor,id,prompt,targets,created FROM room_batches WHERE room=? AND rowid<? ORDER BY rowid DESC LIMIT 6",(i,before or 2**63-1)))
+        history=[]
+        for b in reversed(rows[:5]):
+            x=dict(b);x["targets"]=json.loads(x["targets"])
+            x["jobs"]=[dict(j) for j in self.db.execute("SELECT j.id,j.agent,j.state,j.reply,j.detail FROM jobs j JOIN room_jobs r ON r.id=j.id WHERE r.room=? AND r.batch=? ORDER BY j.agent",(i,b["id"]))]
+            history.append(x)
+        result.update(room=room,history=history,older=rows[4]["cursor"] if len(rows)>5 else None)
+        return result
+    def room_open(self,i):
+        m=self.members(i)
+        if not m:raise ValueError("Room not found")
+        if self.epoch is None or time.monotonic()-self.seen>=15:raise ValueError("ブラウザ未接続。ログイン管理を確認してください")
+        if any(n["state"] in ("QUEUED","OPENING","LOADING") for n in self.navigation.values()):raise ValueError("会話画面の準備中。状態を確認してください")
+        if self.active():raise ValueError("回答待ちの処理があります。完了または追跡停止してください")
+        if any(len(self.tabs[a])>1 for a in m):raise ValueError("同じAIのタブが複数あります")
+        old=self.active_room
+        ready={a:self.room_ready(i,a) for a in m}
+        self.active_room=i
+        for a,u in m.items():
+            t=self.tabs[a][0] if self.tabs[a] else None
+            if old==i and ready[a]:continue
+            target=u or NEW_URL[a]
+            if u and t and t["url"]==u:
+                self.navigation.pop(a,None);continue
+            # Only explicit room selection grants navigation; never send a message here.
+            nav_id=hashlib.sha256((i+a+str(time.time_ns())).encode()).hexdigest()[:32]
+            self.navigation[a]=dict(id=nav_id,room=i,target=target,state="QUEUED",tab=t["tab"] if t else None,previous=t["url"] if t else None,deadline=time.time()+45,detail="会話画面を準備中")
+        return self.room_state(i)
+    def room_command(self,d):
+        op=d["op"];i=d.get("room")
+        if op=="room_list":return self.room_state()
+        if not isinstance(i,str) or not re.fullmatch("[a-f0-9]{32}",i):raise ValueError("Invalid room")
+        if op=="room_read":return self.room_state(i,d.get("before"))
+        if op=="room_create":
+            agents=d.get("agents");title=d.get("title","")
+            if not isinstance(agents,list) or not 1<=len(agents)<=len(AGENTS) or any(not isinstance(a,str) or a not in AGENTS for a in agents) or len(set(agents))!=len(agents):raise ValueError("参加AIを選択してください")
+            if not isinstance(title,str) or len(title)>100:raise ValueError("Invalid title")
+            existing=self.members(i)
+            if existing:
+                if set(existing)!=set(agents):raise ValueError("Room ID reused")
+                return self.room_state(i)
+            now=time.time()
+            with self.db:
+                self.db.execute("INSERT INTO rooms VALUES(?,?,?,?)",(i,title.strip() or "新しいチャット",now,now))
+                self.db.executemany("INSERT INTO room_members VALUES(?,?,NULL)",[(i,a) for a in AGENTS if a in agents])
+            # Save even if a browser is disconnected; UI can explicitly reconnect.
+            try:return self.room_open(i)
+            except ValueError as e:
+                r=self.room_state(i);r["notice"]=str(e);return r
+        if op=="room_open":return self.room_open(i)
+        if op=="room_stop":
+            j=d.get("id")
+            if not isinstance(j,str) or not self.db.execute("SELECT 1 FROM room_jobs WHERE id=? AND room=?",(j,i)).fetchone():raise ValueError("Wrong room job")
+            self.command(dict(op="stop",id=j))
+            return self.room_state(i)
+        if op!="room_submit":raise ValueError("Invalid room operation")
+        batch=d.get("id");p=d.get("text");targets=d.get("targets");m=self.members(i)
+        if not isinstance(batch,str) or not re.fullmatch("[a-f0-9]{32}",batch) or not isinstance(p,str) or not p.strip() or len(p)>16000:raise ValueError("Invalid prompt")
+        if not isinstance(targets,list) or not targets or any(not isinstance(a,str) or a not in m for a in targets) or len(targets)!=len(set(targets)):raise ValueError("Invalid target")
+        targets=[a for a in AGENTS if a in targets]
+        existing=self.db.execute("SELECT room,prompt,targets FROM room_batches WHERE id=?",(batch,)).fetchone()
+        if existing:
+            if (existing["room"],existing["prompt"],json.loads(existing["targets"]))!=(i,p,targets):raise ValueError("Batch ID reused")
+            return self.room_state(i)
+        for a in targets:
+            if not self.room_ready(i,a):raise ValueError(a+"：会話画面が未接続。スレッドを接続してください")
+            if self.db.execute("SELECT 1 FROM jobs WHERE agent=? AND state IN ('DRAFT','QUEUED','DRAFTING','READY','WAITING','SENDING','UNCERTAIN')",(a,)).fetchone():raise ValueError(a+"：前の処理を完了または追跡停止してください")
+        now=time.time()
+        with self.db:
+            self.db.execute("INSERT INTO room_batches VALUES(?,?,?,?,?)",(batch,i,p,json.dumps(targets,ensure_ascii=False),now))
+            for a in targets:
+                j=hashlib.sha256((batch+":"+a).encode()).hexdigest()[:32];t=self.tabs[a][0]
+                self.db.execute("INSERT INTO jobs(id,agent,prompt,state,created,url,deadline,detail) VALUES(?,?,?,?,?,?,?,?)",(j,a,p,"QUEUED",now,t["url"],now+300,"投稿受付済み"))
+                self.db.execute("INSERT INTO extension_jobs VALUES(?,?)",(j,t["tab"]))
+                self.db.execute("INSERT INTO room_jobs VALUES(?,?,?)",(j,batch,i))
+            self.db.execute("UPDATE rooms SET updated=?,title=CASE WHEN title='新しいチャット' THEN ? ELSE title END WHERE id=?",(now," ".join(p.split())[:40],i))
+        return self.room_state(i)
     def current_conversation(self,a):
         r=self.db.execute("SELECT c.* FROM conversation_current x JOIN conversation_catalog c ON x.conversation=c.id WHERE x.agent=?",(a,)).fetchone()
         return dict(r) if r else None
@@ -42,11 +146,12 @@ class Bridge:
             if n["state"] not in ("QUEUED","OPENING","LOADING"):continue
             if time.time()>n["deadline"]:
                 n.update(state="FAILED",detail="会話画面の確定タイムアウト");continue
-            if n["state"]=="QUEUED":actions.append(dict(id=n["id"],agent=a,tab=n["tab"],previous=n["previous"],url=NEW_URL[a]))
+            if n["state"]=="QUEUED":actions.append(dict(id=n["id"],agent=a,tab=n["tab"],previous=n["previous"],url=n.get("target",NEW_URL[a])))
             if n["state"]=="LOADING":
                 matches=tabs[a]
-                if len(matches)==1 and matches[0]["tab"]==n["tab"] and home(matches[0]["url"]):
-                    with self.db:self.select_conversation(a,matches[0]["url"],n["id"])
+                if len(matches)==1 and matches[0]["tab"]==n["tab"] and (matches[0]["url"]==n.get("target") if n.get("target") else home(matches[0]["url"])):
+                    if not n.get("room"):
+                        with self.db:self.select_conversation(a,matches[0]["url"],n["id"])
                     n.update(state="COMPLETE",detail="新規会話画面を確認")
         return actions
     def row(self,i):
@@ -58,6 +163,8 @@ class Bridge:
     def active(self):
         return [dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE state IN ('QUEUED','DRAFTING','READY','SENDING','WAITING')")]
     def expire(self):
+        for n in self.navigation.values():
+            if n["state"] in ("QUEUED","OPENING","LOADING") and time.time()>n["deadline"]:n.update(state="FAILED",detail="会話画面の確定タイムアウト")
         for j in self.active():
             if j["deadline"] and time.time()>j["deadline"]:
                 self.update(j["id"],state="UNCERTAIN",detail="timeout; no automatic resend")
@@ -125,6 +232,7 @@ class Bridge:
         self.expire()
         op=d.get("op")
         if not ext and op=="state":return self.state()
+        if not ext and op in ("room_list","room_read","room_create","room_open","room_submit","room_stop"):return self.room_command(d)
         if ext and op=="ext_scan":return self.scan(d)
         if ext and (d.get("epoch")!=self.epoch or self.epoch is None or time.monotonic()-self.seen>=15):raise ValueError("Extension offline")
         if not ext and op not in ("submit","draft","approve","stop","new_chat"):raise ValueError("Invalid operation")
@@ -133,6 +241,7 @@ class Bridge:
         if not ext and op=="new_chat":
             a=d.get("agent")
             if a not in AGENTS:raise ValueError("Invalid agent")
+            if self.active_room and a in self.members(self.active_room):raise ValueError("Use room management")
             if self.epoch is None or time.monotonic()-self.seen>=15:raise ValueError("Extension offline")
             n=self.navigation.get(a)
             if n and n["id"]==i:return self.state()
@@ -149,14 +258,17 @@ class Bridge:
             if op=="ext_open_claim":
                 if n["state"]!="QUEUED":raise ValueError("Already claimed")
                 n.update(state="OPENING",detail="新規会話を開いています")
-                return {"ok":True,"url":NEW_URL[a],"tab":n["tab"],"previous":n["previous"]}
+                return {"ok":True,"url":n.get("target",NEW_URL[a]),"tab":n["tab"],"previous":n["previous"]}
             if n["state"]!="OPENING":raise ValueError("Wrong navigation state")
             tab=d.get("tab")
             if d.get("success") is True and type(tab)==int and tab>=0 and (n["tab"] is None or n["tab"]==tab):
                 n.update(state="LOADING",tab=tab,detail="新規会話画面の確認待ち")
-                self.db.execute("UPDATE jobs SET state='STOPPED',detail='新規会話の開始により旧追跡を終了' WHERE agent=? AND state IN ('DRAFT','UNCERTAIN')",(a,))
-                self.db.commit()
-            else:n.update(state="FAILED",detail="新規会話を開けません。ブラウザを確認してください")
+                if not n.get("room"):
+                    self.db.execute("UPDATE jobs SET state='STOPPED',detail='新規会話の開始により旧追跡を終了' WHERE agent=? AND state IN ('DRAFT','UNCERTAIN')",(a,))
+                    self.db.commit()
+            else:
+                reason=d.get("reason");safe={"existing_tab","target_changed","navigation_failed","invalid_target"}
+                n.update(state="FAILED",detail="会話を開けません / "+(reason if isinstance(reason,str) and reason in safe else "navigation_failed"))
             return {"ok":True}
         j=self.row(i)
         if not ext and op in ("submit","draft"):
@@ -165,6 +277,7 @@ class Bridge:
             if j:
                 if (j["agent"],j["prompt"])!=(a,p):raise ValueError("ID reused")
                 return self.state()
+            if self.active_room and a in self.members(self.active_room):raise ValueError("Use the selected room to post")
             n=self.navigation.get(a)
             if n and n["state"] in ("QUEUED","OPENING","LOADING"):raise ValueError("New chat is loading")
             if self.db.execute("SELECT 1 FROM jobs WHERE agent=? AND state IN ('DRAFT','QUEUED','DRAFTING','READY','WAITING','SENDING','UNCERTAIN')",(a,)).fetchone():raise ValueError("Resolve existing job first")
@@ -219,6 +332,9 @@ class Bridge:
         if op=="ext_draft":
             if j["state"]!="DRAFTING":raise ValueError("Wrong state")
             marker=r.get("marker")
+            rm=self.db.execute("SELECT m.url FROM room_jobs q JOIN room_members m ON m.room=q.room AND m.agent=? WHERE q.id=?",(a,i)).fetchone()
+            if rm and rm["url"] is None and marker!="":
+                self.update(i,state="UNCERTAIN",detail="新規会話が空ではありません。再送なし");return {"ok":True}
             if r.get("status")=="filled" and r.get("url")==j["url"]==u and isinstance(marker,str) and len(marker)<=512:
                 self.update(i,state="READY",marker=marker,detail="入力確認済み")
             else:self.update(i,state="UNCERTAIN",detail="下書き確認失敗。再送なし")
@@ -266,7 +382,11 @@ class Bridge:
                 self.candidates.pop(i,None)
                 self.update(i,detail="初回投稿確認中。固有URL確定待ち")
                 return {"ok":True}
-            if not replacement:self.update(i,url=u,post=marker,detail="投稿確認済み。回答待ち")
+            if not replacement:
+                self.update(i,url=u,post=marker,detail="投稿確認済み。回答待ち")
+                if not home(u):
+                    self.db.execute("UPDATE room_members SET url=? WHERE agent=? AND room=(SELECT room FROM room_jobs WHERE id=?) AND url IS NULL",(u,a,i))
+                    self.db.commit()
             if r.get("complete") is not True or r.get("busy") is not False or not isinstance(rid,str) or not rid or len(rid)>512 or rid==marker or not isinstance(reply,str) or not reply:
                 self.candidates.pop(i,None);return {"ok":True}
             if len(reply)>64000:
