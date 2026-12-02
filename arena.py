@@ -23,7 +23,7 @@ AUTH=""
 CSRF=secrets.token_hex(32)
 PORT=8768
 AGENTS=("MOCK A","MOCK B","MOCK C")
-VERSION="0.1.0"
+VERSION="0.2.0"
 WAKE=threading.Event()
 
 def stamp():
@@ -46,6 +46,8 @@ def init():
         INSERT OR IGNORE INTO control VALUES(1,'IDLE',0,0,'',0);
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL,speaker TEXT NOT NULL,body TEXT NOT NULL,created TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS manual_jobs(id TEXT PRIMARY KEY, prompt TEXT NOT NULL, reply TEXT, state TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS manual_one_active ON manual_jobs((1)) WHERE state IN ('DRAFT','SENT');
         """)
         # Never silently resume work after a service restart.
         c.execute("UPDATE control SET state='INTERRUPTED',remaining=0,revision=revision+1 WHERE state='RUNNING'")
@@ -97,6 +99,50 @@ def command(data):
     WAKE.set()
     return {"ok":True}
 
+def manual_snapshot(job_id=None):
+    with connection() as c:
+        history=[dict(r) for r in c.execute("SELECT id,state,created,updated,substr(prompt,1,100) AS preview FROM manual_jobs ORDER BY rowid DESC LIMIT 30")]
+        if job_id:
+            row=c.execute("SELECT * FROM manual_jobs WHERE id=?",(job_id,)).fetchone()
+        else:
+            row=c.execute("SELECT * FROM manual_jobs ORDER BY CASE WHEN state IN ('DRAFT','SENT') THEN 0 ELSE 1 END,rowid DESC LIMIT 1").fetchone()
+        return dict(version=VERSION,mode="MANUAL",job=dict(row) if row else None,history=history)
+
+def manual_command(data):
+    kind=data.get("kind")
+    job=data.get("id")
+    if not isinstance(job,str) or not re.fullmatch(r"[a-f0-9]{32}",job): raise ValueError("Invalid job ID")
+    if kind not in ("create","sent","import","cancel"): raise ValueError("Invalid command")
+    body=data.get("text")
+    if kind in ("create","import"):
+        limit=16000 if kind=="create" else 64000
+        if not isinstance(body,str) or not body.strip() or len(body)>limit: raise ValueError("Invalid text")
+    with connection() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT * FROM manual_jobs WHERE id=?",(job,)).fetchone()
+        if kind=="create":
+            if row:
+                if row["prompt"]!=body: raise RuntimeError("Job ID already used")
+            else:
+                if c.execute("SELECT 1 FROM manual_jobs WHERE state IN ('DRAFT','SENT')").fetchone(): raise RuntimeError("Finish or cancel active job first")
+                t=stamp()
+                c.execute("INSERT INTO manual_jobs VALUES(?,?,NULL,'DRAFT',?,?)",(job,body,t,t))
+        else:
+            if not row: raise RuntimeError("Job not found")
+            old=row["state"]
+            if kind=="sent":
+                if old not in ("DRAFT","SENT"): raise RuntimeError("Job not awaiting send")
+                c.execute("UPDATE manual_jobs SET state='SENT',updated=? WHERE id=? AND state='DRAFT'",(stamp(),job))
+            elif kind=="import":
+                if old=="IMPORTED" and row["reply"]==body: pass
+                elif old!="SENT": raise RuntimeError("Confirm manual send first")
+                else: c.execute("UPDATE manual_jobs SET state='IMPORTED',reply=?,updated=? WHERE id=?",(body,stamp(),job))
+            elif kind=="cancel":
+                if old not in ("DRAFT","SENT","CANCELLED"): raise RuntimeError("Completed job cannot be cancelled")
+                c.execute("UPDATE manual_jobs SET state='CANCELLED',updated=? WHERE id=? AND state IN ('DRAFT','SENT')",(stamp(),job))
+        c.commit()
+    return {"ok":True,"id":job}
+
 def mock_reply(agent,seed,turn):
     return "[模擬応答 / 実際のAIではない] "+agent+" / turn "+str(turn+1)+" / 受信: "+seed[:240]
 
@@ -138,7 +184,7 @@ def worker():
 PAGE = """<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{margin:0 auto;max-width:720px;padding:12px}h2{margin:8px 0}a{color:#9cbff9}#chat{height:48vh;overflow:auto;border:1px solid #344052;border-radius:12px;padding:8px;background:#151c27}.msg{padding:10px;margin:8px 0;border-radius:10px;background:#202b3b;white-space:pre-wrap;overflow-wrap:anywhere}.you{background:#253e55}.system{background:#382f31}.who{font-size:12px;color:#a7b4c8;margin-bottom:6px}textarea{width:100%;box-sizing:border-box;min-height:74px;resize:vertical}button,select,textarea{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px}button{margin:4px}#send{background:#285478}#stop{background:#693e42}#state,#notice{font-size:13px;color:#a7b4c8;min-height:20px}.controls{display:flex;flex-wrap:wrap;align-items:center}
-</style><body><h2>COLOSSEUM ARENA</h2><p>v0.1.0 / SIMULATION — 実AI未接続</p><div id="state">接続中</div><div id="chat" role="log"></div>
+</style><body><h2>COLOSSEUM ARENA</h2><p>v0.2.0 / SIMULATION — 模擬AI</p><p><a href="/manual">ChatGPT / 手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
 <textarea id="text" maxlength="4000" placeholder="議題・メッセージを入力"></textarea>
 <div class="controls"><label>自動応答数 <select id="turns"><option>1</option><option selected>3</option><option>6</option></select></label><button id="send">送信</button><button id="next">次の1発言</button><button id="stop">STOP</button></div><div id="notice" role="status"></div>
 <p><a href="/">再接続</a></p>
@@ -183,6 +229,71 @@ async function command(kind){
 el('send').onclick=()=>command('send');el('next').onclick=()=>command('next');el('stop').onclick=()=>command('stop');poll();
 </script></body></html>"""
 
+MANUAL_PAGE="""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARENA / ChatGPT</title><style>
+:root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:720px;margin:auto;padding:14px}a{color:#9cbff9}section{background:#1a2230;border:1px solid #344052;border-radius:12px;padding:12px;margin:12px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:110px;resize:vertical}button{margin:5px 3px 5px 0}button:disabled{opacity:.4}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#notice,#status{color:#a7b4c8;min-height:22px}#prompt{min-height:100px}small{color:#a7b4c8}
+</style><body><h2>ARENA / ChatGPT</h2><p>v0.2.0 / MANUAL CONNECTOR</p><p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ChatGPT遠隔ブラウザを開く</a>　<a href="/">模擬ARENA</a></p>
+<p>送信・回答のコピーは人間が行います。ブラウザの自動操作・自動取得は行いません。</p><div id="status">接続中</div>
+<section><h3>1. 送信文を登録</h3><textarea id="new" maxlength="16000" placeholder="ChatGPTに送る文章"></textarea><button id="create">登録</button></section>
+<section><h3>2. ChatGPTへ送信</h3><small id="jobid"></small><textarea id="prompt" readonly></textarea><button id="copy">コピー / 選択</button><button id="sent">手動送信済み</button><button id="cancel">中止</button></section>
+<section><h3>3. 回答を取り込む</h3><textarea id="reply" maxlength="64000" placeholder="ChatGPTの回答を手動で貼り付け"></textarea><button id="import">回答を保存</button><pre id="saved"></pre></section>
+<section><h3>履歴（最新30件）</h3><select id="history"><option value="">最新・進行中</option></select><button id="refresh">更新</button></section>
+<div id="notice" role="status"></div>
+<script nonce="__NONCE__">
+const csrf="__CSRF__",el=id=>document.getElementById(id);
+let current=null,selected='',busy=false,pending=null;
+const reqId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+const notice=t=>el('notice').textContent=t;
+async function load(){
+ try{
+ const r=await fetch('/api/manual'+(selected?'?id='+selected:''),{cache:'no-store'});
+ if(!r.ok)throw Error('HTTP '+r.status);
+ const s=await r.json(),j=s.job;
+ if(current?.id!==j?.id)el('reply').value='';
+ current=j;
+ el('status').textContent='ONLINE / '+(j?.state||'IDLE');
+ el('jobid').textContent=j?.id||'';
+ el('prompt').value=j?.prompt||'';
+ el('saved').textContent=j?.state==='IMPORTED'?j.reply:'';
+ el('sent').disabled=j?.state!=='DRAFT';
+ el('cancel').disabled=!['DRAFT','SENT'].includes(j?.state);
+ el('import').disabled=j?.state!=='SENT';
+ el('copy').disabled=!j;
+ el('create').disabled=s.history.some(v=>['DRAFT','SENT'].includes(v.state));
+ const h=el('history');h.replaceChildren(new Option('最新・進行中',''));
+ for(const v of s.history)h.add(new Option(v.state+' / '+v.preview.slice(0,40),v.id));
+ h.value=selected;
+ }catch(e){el('status').textContent='OFFLINE / '+e.message;}
+}
+async function command(kind){
+ if(busy)return;
+ const text=kind==='create'?el('new').value:kind==='import'?el('reply').value:undefined;
+ if((kind==='create'||kind==='import')&&!text?.trim())return;
+ const key=JSON.stringify([kind,current?.id,text]);
+ if(!pending||pending.key!==key)pending={key,data:{kind,id:kind==='create'?reqId():current?.id,text}};
+ busy=true;
+ try{
+ const r=await fetch('/api/manual',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(pending.data)});
+ const data=await r.json();
+ if(!r.ok){if(r.status<500)pending=null;throw Error(data.error||'HTTP '+r.status);}
+ selected=data.id;pending=null;
+ if(kind==='create')el('new').value='';
+ if(kind==='import')el('reply').value='';
+ notice('保存成功 / '+kind);await load();
+ }catch(e){notice('失敗 / '+e.message+' / 同じ操作で再試行');}
+ finally{busy=false;}
+}
+el('copy').onclick=async()=>{
+ const f=el('prompt');f.focus();f.select();f.setSelectionRange(0,f.value.length);
+ try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(f.value);notice('コピー済み');return;}}catch(e){}
+ try{if(document.execCommand('copy')){notice('コピー済み');return;}}catch(e){}
+ notice('選択済み。端末のコピー操作を使用してください。');
+};
+for(const k of ['create','sent','import','cancel'])el(k).onclick=()=>command(k);
+el('history').onchange=()=>{if(busy)return;selected=el('history').value;load();};
+el('refresh').onclick=()=>{if(!busy)load();};load();
+</script></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -210,6 +321,19 @@ class Handler(BaseHTTPRequestHandler):
         if u.path=="/" and not u.query:
             n=secrets.token_hex(16)
             self.send(200,PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF),"text/html; charset=utf-8",nonce=n)
+        elif u.path=="/manual" and not u.query:
+            n=secrets.token_hex(16)
+            desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
+            page=MANUAL_PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
+            self.send(200,page,"text/html; charset=utf-8",nonce=n)
+        elif u.path=="/api/manual":
+            try:
+                q=parse_qs(u.query,max_num_fields=1)
+                job=q.get("id",[None])[0]
+                if job is not None and not re.fullmatch(r"[a-f0-9]{32}",job): raise ValueError()
+                self.send(200,manual_snapshot(job))
+            except ValueError: self.send(400,{"error":"Invalid job ID"})
+            except sqlite3.Error: self.send(503,{"error":"Database unavailable"})
         elif u.path=="/api/state":
             try:
                 q=parse_qs(u.query,max_num_fields=1)
@@ -221,16 +345,17 @@ class Handler(BaseHTTPRequestHandler):
         else: self.send(404,{"error":"Not found"})
     def do_POST(self):
         if not self.allowed(): return
-        if self.path!="/api/command": self.send(404,{"error":"Not found"});return
+        if self.path not in ("/api/command","/api/manual"): self.send(404,{"error":"Not found"});return
         if self.headers.get("Origin")!="http://"+HOST or not hmac.compare_digest(self.headers.get("X-CSRF-Token","").encode(),CSRF.encode()):
             self.send(403,{"error":"Invalid origin or CSRF"});return
         if self.headers.get("Content-Type")!="application/json": self.send(415,{"error":"Invalid content type"});return
         try:
             n=int(self.headers.get("Content-Length","0"))
-            if not 0<n<=32768: raise ValueError()
+            limit=800000 if self.path=="/api/manual" else 32768
+            if not 0<n<=limit: raise ValueError()
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
-            self.send(200,command(data))
+            self.send(200,manual_command(data) if self.path=="/api/manual" else command(data))
         except ValueError: self.send(400,{"error":"Invalid command"})
         except RuntimeError as e: self.send(409,{"error":str(e)})
         except sqlite3.Error: self.send(503,{"error":"Database unavailable"})
