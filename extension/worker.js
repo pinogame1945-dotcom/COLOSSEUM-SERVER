@@ -36,6 +36,9 @@ function route(raw){
  return null;
 }
 async function run(j,args){
+ const all=await chrome.tabs.query({});
+ const matches=all.filter(t=>!t.incognito&&route(t.url)?.[0]===j.agent);
+ if(matches.length!==1||matches[0].id!==j.tab)throw Error("Ambiguous target");
  const t=await chrome.tabs.get(j.tab),r=route(t.url);
  if(!r||r[0]!==j.agent||r[1]!==j.current||t.pendingUrl)throw Error("Target changed");
  const a=await chrome.scripting.executeScript({target:{tabId:j.tab},func:adapter,args:[args]});
