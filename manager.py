@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from collections import deque
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 RELEASE = os.path.basename(os.path.dirname(os.path.realpath(__file__)))
 LOCK = Lock()
 PREVIOUS = None
@@ -109,7 +109,7 @@ body{margin:0 auto;max-width:680px;padding:20px}h1{font-size:22px;margin:0 0 4px
 progress{width:100%;height:8px;accent-color:#81a9eb}.wide{grid-column:1/-1}#connection{margin:16px 0;color:#a7b4c8}
 canvas{width:100%;height:120px;display:block;margin:12px 0 4px}.netrow{padding:10px 0;border-top:1px solid #344052;font-size:13px;overflow-wrap:anywhere}.legend{font-size:12px;color:#a7b4c8}.legend b{color:#81a9eb}.legend strong{color:#6dd6ad}
 button,.action{display:inline-block;border:1px solid #526681;border-radius:8px;padding:10px 12px;color:#c2d8ff;background:#202c3c;text-decoration:none;font:inherit;cursor:pointer;margin:4px 4px 4px 0}#events{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace;color:#b9c8dc}.actions{margin:8px 0}
-</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.3.1 / MONITOR</div>
+</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.4.0 / MONITOR</div>
 <div class="grid">
 <div class="card"><div class="label">CPU</div><div class="val" id="cpu">--</div><progress id="cp" max="100"></progress><div class="detail" id="cores"></div></div>
 <div class="card"><div class="label">MEMORY</div><div class="val" id="mem">--</div><progress id="mp" max="100"></progress><div class="detail" id="mt"></div></div>
@@ -121,8 +121,9 @@ button,.action{display:inline-block;border:1px solid #526681;border-radius:8px;p
 <div class="card wide"><div class="label">UPTIME</div><div class="val" id="uptime">--</div><div class="detail" id="load"></div></div></div>
 <section class="card" style="margin-top:12px"><div class="label">BROWSER LAB / オフライン検証</div><div id="lab-state" class="val">--</div><div class="detail" id="lab-meta"></div><div id="lab-tests"></div><div id="lab-samples"></div><a class="action" href="/download/browser-lab.json" download>検証レポート保存</a></section>
 <section class="card" style="margin-top:12px"><div class="label">MANAGER LOG / 診断</div><div class="detail">最大300件・再起動で消去・MANAGER自身のイベントのみ</div><div class="actions"><button type="button" id="log-refresh">ログ更新</button><a class="action" href="/download/diagnostics.json" download>診断ログ保存</a></div><pre id="events">計測中...</pre></section>
-<p><a id="engine" class="action" href="#">BROWSER ENGINE / ブラウザ操作</a></p><p><a id="deploy" class="action" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
+<p><a id="arena" class="action" href="#">COLOSSEUM ARENA / 会話画面</a></p><p><a id="engine" class="action" href="#">BROWSER ENGINE / ブラウザ操作</a></p><p><a id="deploy" class="action" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
 <script>
+document.getElementById('arena').href='http://'+location.hostname+':8768/';
 document.getElementById('engine').href='http://'+location.hostname+':8767/';
 document.getElementById('deploy').href='http://'+location.hostname+':8766/';
 const el=id=>document.getElementById(id), set=(id,v)=>el(id).textContent=v;
