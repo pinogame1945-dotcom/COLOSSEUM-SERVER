@@ -286,3 +286,65 @@ jobs:
               server.shutdown()
               server.server_close()
           PY
+      - name: Test Arena persistence, duplicate delivery, stop and auth
+        run: |
+          bash -n install-arena.sh
+          python3 -m py_compile arena.py
+          python3 - <<'PY'
+          import arena as a, tempfile, threading, urllib.request, urllib.error, json
+          from pathlib import Path
+          from unittest.mock import patch
+          def cmd(kind,n,**kw):
+              return a.command(dict(kind=kind,request_id=format(n,"032x"),**kw))
+          with tempfile.TemporaryDirectory() as d:
+              a.DB=Path(d)/"arena.db"
+              a.init()
+              assert a.snapshot()["control"]["state"]=="IDLE"
+              cmd("send",1,text="日本語",turns=3)
+              assert cmd("send",1,text="日本語",turns=3)["duplicate"]
+              assert len(a.snapshot()["messages"])==1
+              with patch.object(a.time,"sleep"):
+                  assert a.step() and a.step() and a.step()
+              s=a.snapshot()
+              assert s["control"]["state"]=="WAITING"
+              assert [m["speaker"] for m in s["messages"]]==["YOU","MOCK A","MOCK B","MOCK C"]
+              assert len(a.snapshot(s["messages"][0]["id"])["messages"])==3
+              cmd("next",2)
+              def interrupt(_):
+                  cmd("stop",3)
+                  cmd("next",4)
+              with patch.object(a.time,"sleep",side_effect=interrupt):
+                  assert not a.step()
+              assert a.snapshot()["control"]["turn"]==3
+              with patch.object(a.time,"sleep"):
+                  assert a.step()
+              cmd("next",5)
+              a.init()
+              assert a.snapshot()["control"]["state"]=="INTERRUPTED"
+              assert a.snapshot()["control"]["turn"]==4
+              server=a.ThreadingHTTPServer(("127.0.0.1",0),a.Handler)
+              a.HOST="127.0.0.1:"+str(server.server_port)
+              a.AUTH="Basic test"
+              base="http://"+a.HOST
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+              def req(path,auth=True,origin=None,token=None,data=None):
+                  headers={"Authorization":a.AUTH} if auth else {}
+                  if data is not None:
+                      headers.update({"Origin":origin,"X-CSRF-Token":token,"Content-Type":"application/json"})
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers,data=data),timeout=5) as r:
+                          return r.status,r.read()
+                  except urllib.error.HTTPError as e: return e.code,e.read()
+              try:
+                  assert req("/api/state",False)[0]==401
+                  assert b"COLOSSEUM ARENA" in req("/")[1]
+                  assert req("/api/state?after=-1")[0]==400
+                  body=json.dumps(dict(kind="send",request_id="f"*32,text="test",turns=1)).encode()
+                  assert req("/api/command",origin="null",token=a.CSRF,data=body)[0]==403
+                  assert req("/api/command",origin=base,token="bad",data=body)[0]==403
+                  assert req("/api/command",origin=base,token=a.CSRF,data=body)[0]==200
+                  assert json.loads(req("/api/state")[1])["control"]["state"]=="RUNNING"
+              finally:
+                  server.shutdown()
+                  server.server_close()
+          PY
