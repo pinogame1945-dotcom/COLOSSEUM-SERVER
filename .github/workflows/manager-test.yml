@@ -176,3 +176,45 @@ jobs:
               fixture.shutdown()
               fixture.server_close()
           PY
+      - name: Check engine and gateway
+        run: |
+          bash -n install-engine.sh
+          python3 -m py_compile browser_engine.py engine_gateway.py
+          python3 - <<'PY'
+          import engine_gateway as g, threading, urllib.request, urllib.error, urllib.parse, json
+          from unittest.mock import patch
+          server=g.ThreadingHTTPServer(("127.0.0.1",0),g.Handler)
+          g.HOST="127.0.0.1:"+str(server.server_port)
+          g.AUTH="Basic test"
+          base="http://"+g.HOST
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          def req(path,auth=True,origin=None,token=None):
+              headers={"Authorization":g.AUTH} if auth else {}
+              data=None
+              if token is not None:
+                  headers.update({"Origin":origin,"Content-Type":"application/x-www-form-urlencoded"})
+                  data=urllib.parse.urlencode({"csrf":token}).encode()
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(base+path,data=data,headers=headers),timeout=5) as r:
+                      return r.status,r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read()
+          status={"slots":[{"slot":1,"state":"RUNNING","profile_loads":1,"restarts":0,"uptime_s":3,"error":""}]}
+          def backend(method,path):
+              if path=="/status": return 200,json.dumps(status).encode()
+              if path=="/shot/1": return 200,b"png"
+              return 200,b"{}"
+          try:
+              with patch.object(g,"call",side_effect=backend) as call:
+                  assert req("/",False)[0]==401
+                  assert b"SLOT 1" in req("/")[1]
+                  assert req("/start/1",origin="null",token=g.CSRF)[0]==403
+                  assert req("/start/1",origin=base,token="wrong")[0]==400
+                  assert req("/start/9",origin=base,token=g.CSRF)[0]==404
+                  assert req("/start/1",origin=base,token=g.CSRF)[0]==200
+                  assert req("/shot/1")[1]==b"png"
+                  assert call.call_count==3
+          finally:
+              server.shutdown()
+              server.server_close()
+          PY
