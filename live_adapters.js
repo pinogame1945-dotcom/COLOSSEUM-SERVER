@@ -7,8 +7,8 @@
  const origin=g?["chatgpt.com","www.chatgpt.com"].includes(host):m?host==="muse.ai":c?host==="claude.ai":false;
  if(!origin||location.protocol!=="https:"||(location.port&&location.port!=="443"))return {status:"origin"};
  const home=g?path==="/":m?path==="/thread/new":path==="/new";
- const thread=g?/^\/c\/[a-zA-Z0-9-]+\/?$/.test(path):m?/^\/thread\/[a-zA-Z0-9-]+\/?$/.test(path)&&!home:/^\/chat\/[a-fA-F0-9-]{36}\/?$/.test(path);
- if(!home&&!thread)return {status:"route_not_supported"};
+ const thread=g?/^\/(?:g\/[A-Za-z0-9_-]+\/)?c\/[a-zA-Z0-9_-]+\/?$/.test(path):m?/^\/thread\/[a-zA-Z0-9-]+\/?$/.test(path)&&!home:/^\/chat\/[a-fA-F0-9-]{36}\/?$/.test(path);
+ if((!home&&!thread)||(home&&(location.search||location.hash)))return {status:"route_not_supported"};
  const vis=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden";
  const list=(r,s)=>Array.from(r.querySelectorAll(s)).filter(vis);
  const usable=e=>vis(e)&&!e.disabled&&!e.readOnly&&e.getAttribute("aria-disabled")!=="true";
