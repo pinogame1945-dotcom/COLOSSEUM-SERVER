@@ -104,3 +104,40 @@ jobs:
               server.shutdown()
               server.server_close()
           PY
+      - name: Test manager diagnostics and bounded log
+        run: |
+          python3 - <<'PY'
+          import json, threading, urllib.request, urllib.error
+          from unittest.mock import patch
+          import manager
+          for i in range(350):
+              manager.event("INFO", str(i))
+          assert len(manager.events()) == 300
+          assert manager.events()[0]["detail"] == "50"
+          server = manager.ThreadingHTTPServer(("127.0.0.1", 0), manager.Handler)
+          t = threading.Thread(target=server.serve_forever, daemon=True)
+          t.start()
+          base = "http://127.0.0.1:" + str(server.server_port)
+          try:
+              with urllib.request.urlopen(base+"/") as r:
+                  assert b'id="log-refresh"' in r.read()
+              with urllib.request.urlopen(base+"/api/events") as r:
+                  assert json.load(r)["events"][-1]["detail"] == "Dashboard opened"
+              with urllib.request.urlopen(base+"/download/diagnostics.json") as r:
+                  assert "attachment" in r.headers["Content-Disposition"]
+                  data = json.load(r)
+                  assert data["status"]["version"] == manager.VERSION
+                  assert data["events"][-1]["detail"] == "Diagnostic export requested"
+              with patch.object(manager,"status",side_effect=RuntimeError("secret test value")):
+                  try:
+                      urllib.request.urlopen(base+"/api/status")
+                  except urllib.error.HTTPError as e:
+                      assert e.code == 503
+                  else:
+                      raise AssertionError("Expected status failure")
+              assert manager.events()[-1]["detail"] == "Status collection failed: RuntimeError"
+              assert "secret test value" not in json.dumps(manager.events())
+          finally:
+              server.shutdown()
+              server.server_close()
+          PY
