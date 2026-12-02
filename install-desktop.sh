@@ -17,10 +17,14 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     tigervnc-standalone-server tigervnc-tools novnc websockify openbox \
     xauth x11-xserver-utils fonts-noto-cjk
-help=$(websockify --help)
-for opt in --unix-target --web-auth --auth-plugin --file-only; do
-    grep -q -- "$opt" <<< "$help"
+help=$(websockify --help 2>&1)
+for opt in --unix-target --web-auth --auth-plugin; do
+    grep -q -- "$opt" <<< "$help" || { echo "Unsupported websockify option: $opt" >&2; exit 1; }
 done
+# Ubuntu 24.04 ships websockify 0.10.0, without --file-only.
+# The authenticated web root contains only the packaged noVNC assets.
+file_only=""
+if grep -q -- --file-only <<< "$help"; then file_only=--file-only; fi
 [[ -f /usr/share/novnc/vnc.html ]]
 if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0) == 1 ]]; then
     [[ -f /etc/apparmor.d/colosseum-chromium ]]
@@ -87,7 +91,7 @@ Group=colosseum-desktop-gw
 SupplementaryGroups=colosseum-desktop
 LoadCredential=password:/etc/colosseum-online/password
 Environment=PYTHONPATH=/opt/colosseum-desktop
-ExecStart=/usr/bin/websockify --web=/usr/share/novnc --web-auth --file-only --auth-plugin=desktop_auth.TailnetAuth --auth-source=$ip:8770 --unix-target=/run/colosseum-desktop/rfb.sock $ip:8770
+ExecStart=/usr/bin/websockify --web=/usr/share/novnc --web-auth $file_only --auth-plugin=desktop_auth.TailnetAuth --auth-source=$ip:8770 --unix-target=/run/colosseum-desktop/rfb.sock $ip:8770
 Restart=on-failure
 RestartSec=5
 PrivateTmp=yes
