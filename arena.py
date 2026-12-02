@@ -23,7 +23,7 @@ AUTH=""
 CSRF=secrets.token_hex(32)
 PORT=8768
 AGENTS=("MOCK A","MOCK B","MOCK C")
-VERSION="0.4.0"
+VERSION="0.4.1"
 WAKE=threading.Event()
 
 def stamp():
@@ -184,7 +184,7 @@ def worker():
 PAGE = """<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{margin:0 auto;max-width:720px;padding:12px}h2{margin:8px 0}a{color:#9cbff9}#chat{height:48vh;overflow:auto;border:1px solid #344052;border-radius:12px;padding:8px;background:#151c27}.msg{padding:10px;margin:8px 0;border-radius:10px;background:#202b3b;white-space:pre-wrap;overflow-wrap:anywhere}.you{background:#253e55}.system{background:#382f31}.who{font-size:12px;color:#a7b4c8;margin-bottom:6px}textarea{width:100%;box-sizing:border-box;min-height:74px;resize:vertical}button,select,textarea{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px}button{margin:4px}#send{background:#285478}#stop{background:#693e42}#state,#notice{font-size:13px;color:#a7b4c8;min-height:20px}.controls{display:flex;flex-wrap:wrap;align-items:center}
-</style><body><h2>COLOSSEUM ARENA</h2><p>v0.4.0 / SIMULATION — 模擬AI</p><p><a href="/live">実AI ARENA</a>　<a href="/manual">旧手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
+</style><body><h2>COLOSSEUM ARENA</h2><p>v0.4.1 / SIMULATION — 模擬AI</p><p><a href="/live">実AI ARENA</a>　<a href="/manual">旧手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
 <textarea id="text" maxlength="4000" placeholder="議題・メッセージを入力"></textarea>
 <div class="controls"><label>自動応答数 <select id="turns"><option>1</option><option selected>3</option><option>6</option></select></label><button id="send">送信</button><button id="next">次の1発言</button><button id="stop">STOP</button></div><div id="notice" role="status"></div>
 <p><a href="/">再接続</a></p>
@@ -318,7 +318,7 @@ def live_request(data):
         with s.makefile("rb") as f:
             return json.loads(f.readline(8000000))
 
-LIVE_PAGE="""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+LIVE_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM LIVE ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:760px;margin:auto;padding:12px}a{color:#9cbff9}h2{margin:8px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:100px;resize:vertical}button{margin:4px}button:disabled{opacity:.45}#draft{background:#285478}.job{padding:12px;background:#1b2534;border:1px solid #344052;border-radius:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.prompt{background:#253e55;padding:10px;border-radius:8px}.reply{margin-top:10px}.detail,small,#status{color:#a7b4c8}#notice{position:sticky;bottom:0;background:#202b3b;padding:10px}button.approve{background:#285478}button.stop{background:#693e42}
 </style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.4.0 / 1回ごとの投稿許可</small>
