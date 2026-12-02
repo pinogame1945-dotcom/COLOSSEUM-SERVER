@@ -23,7 +23,7 @@ AUTH=""
 CSRF=secrets.token_hex(32)
 PORT=8768
 AGENTS=("MOCK A","MOCK B","MOCK C")
-VERSION="0.3.0"
+VERSION="0.4.0"
 WAKE=threading.Event()
 
 def stamp():
@@ -184,7 +184,7 @@ def worker():
 PAGE = """<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{margin:0 auto;max-width:720px;padding:12px}h2{margin:8px 0}a{color:#9cbff9}#chat{height:48vh;overflow:auto;border:1px solid #344052;border-radius:12px;padding:8px;background:#151c27}.msg{padding:10px;margin:8px 0;border-radius:10px;background:#202b3b;white-space:pre-wrap;overflow-wrap:anywhere}.you{background:#253e55}.system{background:#382f31}.who{font-size:12px;color:#a7b4c8;margin-bottom:6px}textarea{width:100%;box-sizing:border-box;min-height:74px;resize:vertical}button,select,textarea{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px}button{margin:4px}#send{background:#285478}#stop{background:#693e42}#state,#notice{font-size:13px;color:#a7b4c8;min-height:20px}.controls{display:flex;flex-wrap:wrap;align-items:center}
-</style><body><h2>COLOSSEUM ARENA</h2><p>v0.3.0 / SIMULATION — 模擬AI</p><p><a href="/manual">ChatGPT / 手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
+</style><body><h2>COLOSSEUM ARENA</h2><p>v0.4.0 / SIMULATION — 模擬AI</p><p><a href="/live">実AI ARENA</a>　<a href="/manual">旧手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
 <textarea id="text" maxlength="4000" placeholder="議題・メッセージを入力"></textarea>
 <div class="controls"><label>自動応答数 <select id="turns"><option>1</option><option selected>3</option><option>6</option></select></label><button id="send">送信</button><button id="next">次の1発言</button><button id="stop">STOP</button></div><div id="notice" role="status"></div>
 <p><a href="/">再接続</a></p>
@@ -308,6 +308,73 @@ el('history').onchange=()=>{if(busy)return;selected=el('history').value;load();}
 el('refresh').onclick=()=>{if(!busy)load();};load();
 </script></body></html>"""
 
+def live_request(data):
+    import socket
+    raw=json.dumps(data,ensure_ascii=False).encode()+b"\n"
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+        s.settimeout(12)
+        s.connect("/run/colosseum-bridge/live.sock")
+        s.sendall(raw)
+        with s.makefile("rb") as f:
+            return json.loads(f.readline(8000000))
+
+LIVE_PAGE="""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>COLOSSEUM LIVE ARENA</title><style>
+:root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:760px;margin:auto;padding:12px}a{color:#9cbff9}h2{margin:8px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:100px;resize:vertical}button{margin:4px}button:disabled{opacity:.45}#draft{background:#285478}.job{padding:12px;background:#1b2534;border:1px solid #344052;border-radius:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.prompt{background:#253e55;padding:10px;border-radius:8px}.reply{margin-top:10px}.detail,small,#status{color:#a7b4c8}#notice{position:sticky;bottom:0;background:#202b3b;padding:10px}button.approve{background:#285478}button.stop{background:#693e42}
+</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.4.0 / 1回ごとの投稿許可</small>
+<p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a>　<a href="/">模擬ARENA</a></p>
+<div id="status">接続中</div>
+<p><small>連携が許可されているサービスに限り使用してください。認証・利用制限の回避は行いません。</small></p>
+<label>送信先 <select id="agent"><option>ChatGPT</option><option>モガドール</option><option>Claude</option></select></label>
+<textarea id="text" maxlength="16000" placeholder="議題・発言を入力"></textarea><button id="draft">下書き準備</button>
+<div id="jobs"></div><div id="notice" role="status"></div>
+<script nonce="__NONCE__">
+const csrf="__CSRF__",el=id=>document.getElementById(id),notice=t=>el("notice").textContent=t;
+const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
+let busy=false,polling=false,pending=null,shown="";
+const states={DRAFTING:"準備中",DRAFT:"投稿許可待ち",SENDING:"送信確認中",WAITING:"回答待ち",COMPLETE:"回答完了",BLOCKED:"停止・要確認",UNCERTAIN:"結果不明・再送禁止",STOPPED:"追跡停止"};
+function render(s){
+ if(!s.ok)throw Error(s.error||"Bridge error");
+ el("status").textContent=Object.entries(s.tabs).map(([a,n])=>a+" "+(n===1?"接続":n===0?"未接続":"複数タブ")).join(" / ");
+ const key=JSON.stringify(s.jobs);if(key===shown)return;shown=key;
+ const frag=document.createDocumentFragment();
+ for(const j of s.jobs){
+  const d=document.createElement("div");d.className="job";
+  const head=document.createElement("strong");head.textContent=j.agent+" / "+(states[j.state]||j.state);
+  const p=document.createElement("div");p.className="prompt";p.textContent="YOU\n"+j.prompt;
+  const detail=document.createElement("div");detail.className="detail";detail.textContent=j.detail||"";
+  d.append(head,p,detail);
+  if(j.state==="DRAFT"){
+   const b=document.createElement("button");b.className="approve";b.textContent="投稿許可";b.onclick=()=>command({op:"approve",id:j.id});d.append(b);
+  }
+  if(["DRAFT","WAITING","UNCERTAIN","DRAFTING","SENDING"].includes(j.state)){
+   const b=document.createElement("button");b.className="stop";b.textContent="追跡停止";b.onclick=()=>{if(confirm("追跡を停止します。ブラウザ側の生成や下書きは変更しません。"))command({op:"stop",id:j.id});};d.append(b);
+  }
+  if(j.state==="COMPLETE"){const b=document.createElement("div");b.className="reply";b.textContent=j.agent+"\n"+j.reply;d.append(b);}
+  frag.append(d);
+ }
+ el("jobs").replaceChildren(frag);
+}
+async function poll(){
+ if(!busy&&!polling){polling=true;try{const r=await fetch("/api/live",{cache:"no-store"});const s=await r.json();if(!busy)render(s);}catch(e){el("status").textContent="OFFLINE / "+e.message;}finally{polling=false;}}
+ setTimeout(poll,2500);
+}
+async function command(data){
+ if(busy)return;busy=true;el("draft").disabled=true;
+ try{const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(data)});
+ const s=await r.json();if(!r.ok||!s.ok){if(r.status<500)pending=null;throw Error(s.error||"HTTP "+r.status);}
+ if(data.op==="draft"){if(el("text").value===data.text)el("text").value="";pending=null;}
+ render(s);notice("受付成功");
+ }catch(e){notice("操作失敗 / "+e.message+"。同じ操作を再試行する前に状態を確認してください。");}
+ finally{busy=false;el("draft").disabled=false;}
+}
+el("draft").onclick=()=>{
+ const agent=el("agent").value,text=el("text").value;if(!text.trim()){notice("文章を入力してください");return;}
+ if(!pending||pending.agent!==agent||pending.text!==text)pending={op:"draft",id:rid(),agent,text};
+ command(pending);
+};poll();
+</script></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -335,6 +402,14 @@ class Handler(BaseHTTPRequestHandler):
         if u.path=="/" and not u.query:
             n=secrets.token_hex(16)
             self.send(200,PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF),"text/html; charset=utf-8",nonce=n)
+        elif u.path=="/live" and not u.query:
+            n=secrets.token_hex(16)
+            desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
+            page=LIVE_PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
+            self.send(200,page,"text/html; charset=utf-8",nonce=n)
+        elif u.path=="/api/live" and not u.query:
+            try: self.send(200,live_request({"op":"state"}))
+            except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable"})
         elif u.path=="/manual" and not u.query:
             n=secrets.token_hex(16)
             desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
@@ -359,17 +434,22 @@ class Handler(BaseHTTPRequestHandler):
         else: self.send(404,{"error":"Not found"})
     def do_POST(self):
         if not self.allowed(): return
-        if self.path not in ("/api/command","/api/manual","/api/clipboard"): self.send(404,{"error":"Not found"});return
+        if self.path not in ("/api/command","/api/manual","/api/clipboard","/api/live"): self.send(404,{"error":"Not found"});return
         if self.headers.get("Origin")!="http://"+HOST or not hmac.compare_digest(self.headers.get("X-CSRF-Token","").encode(),CSRF.encode()):
             self.send(403,{"error":"Invalid origin or CSRF"});return
         if self.headers.get("Content-Type")!="application/json": self.send(415,{"error":"Invalid content type"});return
         try:
             n=int(self.headers.get("Content-Length","0"))
-            limit=800000 if self.path=="/api/manual" else 32768
+            limit=800000 if self.path in ("/api/manual","/api/live") else 32768
             if not 0<n<=limit: raise ValueError()
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
-            if self.path=="/api/clipboard":
+            if self.path=="/api/live":
+                if data.get("op") not in ("draft","approve","stop"): raise ValueError()
+                try: result=live_request(data)
+                except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable; check state before retry"});return
+                self.send(200 if result.get("ok") else 409,result)
+            elif self.path=="/api/clipboard":
                 from clipboard_bridge import request
                 job=data.get("id")
                 if not isinstance(job,str) or not re.fullmatch(r"[a-f0-9]{32}",job): raise ValueError()
