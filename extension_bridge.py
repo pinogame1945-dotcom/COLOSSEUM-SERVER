@@ -46,7 +46,7 @@ class Bridge:
         n=self.navigation.get(a)
         if n and n.get("room")==i and n["state"]!="COMPLETE":return False
         t=self.tabs[a]
-        return len(t)==1 and (t[0]["url"]==members[a] if members[a] else bool(n and n.get("room")==i and n["state"]=="COMPLETE" and home(t[0]["url"])))
+        return len(t)==1 and (t[0]["url"]==members[a] if members[a] else bool(n and n.get("room")==i and n["state"]=="COMPLETE" and n.get("tab")==t[0]["tab"] and t[0]["url"]==n.get("target",NEW_URL[a])))
     def round_preview(self,i):
         q=self.db.execute("SELECT * FROM room_rounds WHERE room=?",(i,)).fetchone()
         if not q:return dict(status="idle")
@@ -109,8 +109,11 @@ class Bridge:
             t=self.tabs[a][0] if self.tabs[a] else None
             if old==i and ready[a]:continue
             target=u or NEW_URL[a]
-            if u and t and t["url"]==u:
-                self.navigation.pop(a,None);continue
+            if t and t["url"]==target:
+                # The explicitly selected room is already at the requested route.
+                # Do not depend on a redundant navigation acknowledgement.
+                self.navigation[a]=dict(room=i,target=target,tab=t["tab"],state="COMPLETE",detail="会話画面を確認済み")
+                continue
             # Only explicit room selection grants navigation; never send a message here.
             nav_id=hashlib.sha256((i+a+str(time.time_ns())).encode()).hexdigest()[:32]
             self.navigation[a]=dict(id=nav_id,room=i,target=target,state="QUEUED",tab=t["tab"] if t else None,previous=t["url"] if t else None,deadline=time.time()+45,detail="会話画面を準備中")
@@ -196,7 +199,12 @@ class Bridge:
             if n["state"] not in ("QUEUED","OPENING","LOADING"):continue
             if time.time()>n["deadline"]:
                 n.update(state="FAILED",detail="会話画面の確定タイムアウト");continue
-            if n["state"]=="QUEUED":actions.append(dict(id=n["id"],agent=a,tab=n["tab"],previous=n["previous"],url=n.get("target",NEW_URL[a])))
+            if n["state"]=="QUEUED":
+                matches=tabs[a]
+                if n.get("room") and len(matches)==1 and matches[0]["url"]==n.get("target") and (n["tab"] is None or matches[0]["tab"]==n["tab"]):
+                    n.update(state="COMPLETE",tab=matches[0]["tab"],detail="会話画面を確認済み")
+                    continue
+                actions.append(dict(id=n["id"],agent=a,tab=n["tab"],previous=n["previous"],url=n.get("target",NEW_URL[a])))
             if n["state"]=="LOADING":
                 matches=tabs[a]
                 if len(matches)==1 and matches[0]["tab"]==n["tab"] and (matches[0]["url"]==n.get("target") if n.get("target") else home(matches[0]["url"])):
@@ -295,7 +303,7 @@ class Bridge:
             if self.active_room and a in self.members(self.active_room):raise ValueError("Use room management")
             if self.epoch is None or time.monotonic()-self.seen>=15:raise ValueError("Extension offline")
             n=self.navigation.get(a)
-            if n and n["id"]==i:return self.state()
+            if n and n.get("id")==i:return self.state()
             if self.db.execute("SELECT 1 FROM conversation_catalog WHERE id=?",(i,)).fetchone():return self.state()
             if n and n["state"] in ("QUEUED","OPENING","LOADING"):raise ValueError("New chat already pending")
             if any(j["agent"]==a for j in self.active()):raise ValueError("Stop active tracking first")
@@ -305,7 +313,7 @@ class Bridge:
             return self.state()
         if ext and op in ("ext_open_claim","ext_open_done"):
             a=d.get("agent");n=self.navigation.get(a)
-            if not n or n["id"]!=i or time.time()>n["deadline"]:raise ValueError("Navigation expired")
+            if not n or n.get("id")!=i or time.time()>n.get("deadline",0):raise ValueError("Navigation expired")
             if op=="ext_open_claim":
                 if n["state"]!="QUEUED":raise ValueError("Already claimed")
                 n.update(state="OPENING",detail="新規会話を開いています")
@@ -753,7 +761,27 @@ def room_test():
         assert b.active_room is None
         b.db.close()
     print("Room isolation, history, multi-target and restore offline regression PASS")
+    ready_route_test()
     print("Human-approved round robin and stop regression PASS")
+
+def ready_route_test():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        b=Bridge(Path(tmp)/"ready.db")
+        epoch="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        tabs=[dict(agent=a,url=NEW_URL[a],tab=k) for k,a in enumerate(AGENTS,1)]
+        def scan():return b.command(dict(op="ext_scan",epoch=epoch,tabs=tabs),True)
+        scan()
+        i="a"*32
+        r=b.command(dict(op="room_create",room=i,agents=list(AGENTS)[:2],title="Test"))
+        assert all(m["ready"] for m in r["room"]["members"])
+        assert scan()["navigation"]==[]
+        tabs[0]["tab"]=8;scan()
+        assert not next(m for m in b.room_state(i)["room"]["members"] if m["agent"]=="ChatGPT")["ready"]
+        b.command(dict(op="room_open",room=i))
+        assert all(m["ready"] for m in b.room_state(i)["room"]["members"])
+        b.db.close()
+    print("Already-open chat route readiness regression PASS")
 
 if __name__=="__main__":
     if sys.argv[1:]==["--server"]:server()
