@@ -36,7 +36,8 @@ done
 openbox --sm-disable &
 wm=$!
 # Do not disable Chromium's sandbox or modify authentication challenges.
-"$CHROMIUM_EXECUTABLE" --user-data-dir="$HOME/profile" chrome://sandbox/ &
+"$CHROMIUM_EXECUTABLE" --user-data-dir="$HOME/profile" \
+    https://chatgpt.com/ https://muse.ai/thread/new https://claude.ai/new &
 browser=$!
 /usr/bin/python3 -B /opt/colosseum-desktop/extension_bridge.py --server &
 bridge=$!
