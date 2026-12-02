@@ -58,7 +58,7 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline="",expiresAt=0})=>{
  };
  const match=()=>eq(readEditor(),body)||(editor.isContentEditable&&plainTree(editor)!==null&&eq(plainTree(editor),body));
  function snapshot(){
-   let u="",user="",replyId="",reply="",complete=false,empty=false;
+   let u="",user="",replyId="",reply="",complete=false,empty=false,museEvidence=null;
    if(g){
      const turns=list(document,"[data-virtualized-turn]");
      if(!turns.length){
@@ -87,9 +87,12 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline="",expiresAt=0})=>{
          u=prev.getAttribute("data-message-id")||"";user=p.length===1?norm(p[0].innerText):q.length===1?norm(q[0].innerText):"";
        }
        const last=rows.at(-1);
+       if(op==="observe"&&prev===last&&u&&u!==baseline&&eq(user,body)&&list(prev,"span.text-text-destructive").some(e=>norm(e.innerText).replace(/\s+/g,"").includes("配信が確認されていません")))return {status:"delivery_unconfirmed"};
        if(op==="observe"&&u&&u!==baseline&&eq(user,body)&&last.getAttribute("data-message-role")==="assistant"){
          const tid=last.getAttribute("data-message-turn-id")||"",group=[last];
          if(tid)for(let i=rows.length-2;i>=0;i--){if(rows[i].getAttribute("data-message-role")!=="assistant"||rows[i].getAttribute("data-message-turn-id")!==tid)break;group.unshift(rows[i]);}
+         const ids=rows.filter(e=>e.getAttribute("data-message-role")==="user").map(e=>e.getAttribute("data-message-id")||"");
+         if(ids.length<=256&&ids.every(v=>v&&v.length<=512))museEvidence={ids,prior:ids.at(-2)||"",adjacent:rows.indexOf(group[0])===rows.indexOf(prev)+1,unique:ids.filter(v=>v===u).length===1};
          const streaming=group.some(e=>e.getAttribute("aria-busy")==="true"||list(e,'[data-hatch-markdown-streaming="true"],[aria-busy="true"]').length);
          const b=group.flatMap(e=>list(e,"[data-hatch-assistant-message-body]"));
          const artifacts=group.some(e=>list(e,'[data-testid="hatch-chat-attachment-presentation-file"]').length);
@@ -116,7 +119,7 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline="",expiresAt=0})=>{
      }
    }
    if(!empty&&(!u||!user))return {status:"post_marker_missing"};
-   return {status:"ok",url,home,empty,marker:u,matched:!!u&&eq(user,body),replyId,reply,complete,busy};
+   return {status:"ok",url,home,empty,marker:u,matched:!!u&&eq(user,body),replyId,reply,complete,busy,museEvidence};
  }
  const snap=snapshot();
  if(op==="observe")return snap;
