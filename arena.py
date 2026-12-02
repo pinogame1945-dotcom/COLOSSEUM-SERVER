@@ -392,7 +392,7 @@ ROOM_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="v
 <header><button class="icon" id="menu" aria-label="チャット一覧">☰</button><div id="headtitle">COLOSSEUM</div><button class="icon" id="plus" aria-label="新しいチャット">＋</button></header>
 <div id="members" hidden></div>
 <main id="history"><div id="messages"><div id="empty">新しいチャットを作成してください。</div></div></main>
-<footer id="footer" hidden><div id="compose"><div id="roundpanel" hidden><div id="roundlabel" class="muted"></div><div class="roundactions"><button class="primary" id="nextturn">次の発言</button><button id="roundstop">輪番停止</button></div><details id="preview"><summary>送信予定の内容</summary><pre id="roundtext"></pre></details></div><div id="composebar"><select id="target" aria-label="送信先"></select><span class="muted" id="sendhint"></span></div><div class="inputbox"><textarea id="text" rows="1" maxlength="16000" placeholder="メッセージを入力"></textarea><button class="primary" id="send" aria-label="投稿">↑</button></div><div id="notice" role="status"></div></div></footer>
+<footer id="footer" hidden><div id="compose"><div id="roundpanel" hidden><div id="roundlabel" class="muted"></div><div class="roundactions"><button id="roundstop">輪番停止</button></div><details id="preview"><summary>送信予定の内容</summary><pre id="roundtext"></pre></details></div><div id="composebar"><select id="target" aria-label="送信先"></select><select id="rounds" aria-label="中継回数"><option value="3">3周</option><option value="5">5周</option><option value="10">10周</option><option value="20">20周</option><option value="0">無制限（停止まで）</option></select><span class="muted" id="sendhint"></span></div><div class="inputbox"><textarea id="text" rows="1" maxlength="16000" placeholder="メッセージを入力"></textarea><button class="primary" id="send" aria-label="投稿">↑</button></div><div id="notice" role="status"></div></div></footer>
 </div><div id="shade" hidden></div><aside id="sidebar" hidden><button class="primary" id="new">＋ 新しいチャット</button><div class="muted">チャット履歴</div><div id="rooms"></div><div id="settings"><span class="muted">設定・管理</span><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a><a href="/live-legacy">旧画面・以前の履歴</a><span class="muted">v0.6.3 / COLOSSEUM</span></div></aside>
 <div id="modal" hidden><div class="dialog" role="dialog" aria-modal="true"><h3>新しいチャット</h3><input id="title" type="text" maxlength="100" placeholder="チャット名（省略可）"><p class="muted">参加AIを選択</p><label class="participant"><input type="checkbox" value="ChatGPT" checked>ChatGPT</label><label class="participant"><input type="checkbox" value="モガドール" checked>モガドール</label><label class="participant"><input type="checkbox" value="Claude">Claude</label><div class="muted">Claudeは接続・動作確認が必要です。</div><div id="createerror" class="muted" role="status"></div><div class="actions"><button id="cancel">キャンセル</button><button class="primary" id="create">開始</button></div></div></div>
 <script nonce="__NONCE__">
@@ -408,12 +408,12 @@ function menu(show){el("sidebar").hidden=!show;el("shade").hidden=!show;document
 function openModal(){el("modal").hidden=false;el("createerror").textContent="";}
 function renderList(s){const k=JSON.stringify([room,s.rooms]);if(k===listKey)return;listKey=k;const f=document.createDocumentFragment();for(const r of s.rooms){const b=node("button",r.title,"room"+(room===r.id?" active":""));b.onclick=()=>selectRoom(r.id);f.append(b);}if(!s.rooms.length)f.append(node("div","履歴はまだありません","muted"));el("rooms").replaceChildren(f);}
 function targetList(){if(!state?.room)return [];const v=el("target").value;return v==="ALL"?state.room.members.map(m=>m.agent):[v];}
-function composerState(){const t=targetList(),m=state?.room?.members||[];const ready=t.length&&t.every(a=>m.some(x=>x.agent===a&&x.ready));el("send").disabled=busy||!ready;el("sendhint").textContent=ready?"": "会話画面の接続待ち";
- const r=state?.round;el("roundpanel").hidden=!r||["idle","stopped"].includes(r.status);
- el("roundlabel").textContent=!r?"":r.status==="ready"?"輪番 "+r.turn+"：次は "+r.agent:r.status==="waiting"?"参加AIの回答待ち":r.detail||"輪番停止";
- el("nextturn").textContent=r?.agent?"次へ： "+r.agent:"次の発言";el("nextturn").disabled=busy||r?.status!=="ready";el("roundstop").disabled=busy;
+function composerState(){const t=targetList(),m=state?.room?.members||[];const ready=t.length&&m.some(x=>x.agent===t[0]&&x.ready);el("send").disabled=busy||!ready;el("sendhint").textContent=ready?"": "会話画面の接続待ち";
+ const r=state?.round;el("roundpanel").hidden=!r||r.status==="idle"||(r.status==="stopped"&&!r.detail);
+ el("roundlabel").textContent=!r?"":r.status==="ready"?"自動中継：次は "+r.agent:r.status==="waiting"?"参加AIの回答待ち":r.detail||"輪番停止";
+ el("roundstop").disabled=busy;
  el("preview").hidden=r?.status!=="ready";el("roundtext").textContent=r?.text||"";
- if(m.length>1&&!state?.history?.length){el("target").value="ALL";el("target").disabled=true;}else el("target").disabled=false;
+ el("target").disabled=false;
 }
 function render(s,forceBottom=false){
  state=s;renderList(s);if(!s.room){el("headtitle").textContent="COLOSSEUM";el("members").hidden=true;el("footer").hidden=true;return;}
@@ -421,7 +421,7 @@ function render(s,forceBottom=false){
  const mk=JSON.stringify(s.room.members);
  if(mk!==memberKey){memberKey=mk;const f=document.createDocumentFragment();for(const m of s.room.members){const chip=node("span",m.agent,"chip "+(m.ready?"ready":"wait"));chip.title=m.detail|| (m.ready?"接続":"未接続");f.append(chip);}
  if(s.room.members.some(m=>!m.ready)){const b=node("button","接続・復旧");b.id="connect";b.onclick=connectRoom;f.append(b);const msg=s.room.members.filter(m=>!m.ready&&m.detail).map(m=>m.agent+"："+m.detail).join(" / ");if(msg)f.append(node("span",msg,"muted"));}
- el("members").replaceChildren(f);const old=el("target").value,opts=[];if(s.room.members.length>1)opts.push(new Option("全員","ALL"));for(const m of s.room.members)opts.push(new Option(m.agent,m.agent));el("target").replaceChildren(...opts);if(opts.some(x=>x.value===old))el("target").value=old;}
+ el("members").replaceChildren(f);const old=el("target").value,opts=[];if(s.room.members.length>1)opts.push(new Option("全員（輪番）","ALL"));for(const m of s.room.members)opts.push(new Option(m.agent,m.agent));el("target").replaceChildren(...opts);if(opts.some(x=>x.value===old))el("target").value=old;}
  composerState();
  const k=JSON.stringify([s.history,older,cursor]);if(k===renderKey&&!forceBottom)return;renderKey=k;
  const sc=el("history"),bottom=sc.scrollHeight-sc.scrollTop-sc.clientHeight<90;
@@ -440,13 +440,12 @@ function changeRoom(i){if(room)drafts.set(room,el("text").value);room=i;revision
 async function selectRoom(i){if(busy)return;busy=true;changeRoom(i);try{let s=await api({op:"room_read",room:i});cursor=s.older;render(s,true);if(s.active_room!==i){try{s=await api({op:"room_open",room:i});render(s,true);}catch(e){notice(e.message);}}}catch(e){notice(e.message);}finally{busy=false;composerState();}}
 async function connectRoom(){if(!room||busy)return;busy=true;try{const s=await api({op:"room_open",room});render(s);notice("");}catch(e){notice(e.message);}finally{busy=false;composerState();}}
 async function createRoom(){if(busy)return;const agents=[...el("modal").querySelectorAll("input[type=checkbox]:checked")].map(x=>x.value);if(!agents.length){el("createerror").textContent="参加AIを選択してください。";return;}busy=true;el("create").disabled=true;try{const i=rid(),s=await api({op:"room_create",room:i,agents,title:el("title").value});changeRoom(i);el("modal").hidden=true;el("title").value="";cursor=s.older;render(s,true);notice(s.notice||"");}catch(e){el("createerror").textContent=e.message;}finally{busy=false;el("create").disabled=false;composerState();}}
-async function send(){if(!room||busy)return;const text=el("text").value,targets=targetList();if(!text.trim())return;let d=pending.get(room);if(!d||d.text!==text||JSON.stringify(d.targets)!==JSON.stringify(targets)){d={op:"room_submit",room,id:rid(),text,targets};pending.set(room,d);}busy=true;composerState();try{const s=await api(d);pending.delete(room);if(el("text").value===text)el("text").value="";drafts.set(room,el("text").value);render(s,true);notice("");}catch(e){if(e.definite)pending.delete(room);notice(e.message);}finally{busy=false;composerState();}}
-async function nextTurn(){if(!room||busy||state?.round?.status!=="ready")return;const id=state.round.token;busy=true;composerState();try{render(await api({op:"round_next",room,id}),true);notice("");}catch(e){notice(e.message);}finally{busy=false;composerState();}}
+async function send(){if(!room||busy)return;const text=el("text").value,targets=targetList();if(!text.trim())return;let d=pending.get(room);if(!d||d.text!==text||JSON.stringify(d.targets)!==JSON.stringify(targets)){d={op:"room_submit",room,id:rid(),text,targets,rounds:Number(el("rounds").value)};pending.set(room,d);}busy=true;composerState();try{const s=await api(d);pending.delete(room);if(el("text").value===text)el("text").value="";drafts.set(room,el("text").value);render(s,true);notice("");}catch(e){if(e.definite)pending.delete(room);notice(e.message);}finally{busy=false;composerState();}}
 async function stopRound(){if(!room||busy)return;busy=true;composerState();try{render(await api({op:"round_stop",room}));notice("輪番を停止しました。進行中の回答は引き続き取得します。");}catch(e){notice(e.message);}finally{busy=false;composerState();}}
 async function stopJob(id){if(busy)return;busy=true;try{render(await api({op:"room_stop",room,id}));notice("追跡を停止しました。投稿済みの発言は取り消しません。");}catch(e){notice(e.message);}finally{busy=false;composerState();}}
 async function loadOlder(){if(busy||cursor===null)return;busy=true;try{const sc=el("history"),oldHeight=sc.scrollHeight,oldTop=sc.scrollTop;const s=await api({op:"room_read",room,before:cursor});older=[...s.history,...older];cursor=s.older;render(state);sc.scrollTop=oldTop+sc.scrollHeight-oldHeight;}catch(e){notice(e.message);}finally{busy=false;composerState();}}
 async function poll(){if(!busy&&!polling){polling=true;const v=revision;try{const s=await api(room?{op:"room_read",room}:{op:"room_list"});if(v===revision&&!busy){if(room&&!older.length)cursor=s.older;render(s);}}catch(e){if(!busy&&v===revision)notice(e.message);}finally{polling=false;}}setTimeout(poll,2500);}
-el("menu").onclick=()=>menu(el("sidebar").hidden);el("shade").onclick=()=>menu(false);el("new").onclick=el("plus").onclick=openModal;el("cancel").onclick=()=>{if(!busy)el("modal").hidden=true;};el("create").onclick=createRoom;el("target").onchange=composerState;el("send").onclick=send;el("nextturn").onclick=nextTurn;el("roundstop").onclick=stopRound;
+el("menu").onclick=()=>menu(el("sidebar").hidden);el("shade").onclick=()=>menu(false);el("new").onclick=el("plus").onclick=openModal;el("cancel").onclick=()=>{if(!busy)el("modal").hidden=true;};el("create").onclick=createRoom;el("target").onchange=composerState;el("send").onclick=send;el("roundstop").onclick=stopRound;
 el("text").oninput=()=>{const t=el("text");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,144)+"px";};
 (async()=>{const i=location.hash.slice(1);if(/^[a-f0-9]{32}$/.test(i)){try{changeRoom(i);const s=await api({op:"room_read",room:i});cursor=s.older;render(s,true);}catch(e){changeRoom(null);}}if(!room){try{render(await api({op:"room_list"}));menu(true);}catch(e){el("messages").textContent=e.message;}}poll();})();
 </script></body></html>"""
@@ -475,22 +474,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): return
         u=urlsplit(self.path)
-        if u.path=="/" and not u.query:
-            n=secrets.token_hex(16)
-            self.send(200,PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF),"text/html; charset=utf-8",nonce=n)
-        elif u.path in ("/live","/live-legacy") and not u.query:
-            n=secrets.token_hex(16)
-            desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
-            page=(ROOM_PAGE if u.path=="/live" else LIVE_PAGE).replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
-            self.send(200,page,"text/html; charset=utf-8",nonce=n)
+        if u.path=="/api/session" and not u.query:
+            self.send(200,{"ok":True,"csrf":CSRF})
+        elif u.path in ("/","/live","/live-legacy","/manual") and not u.query:
+            self.send(404,{"error":"COLOSSEUM Androidアプリを使用してください"})
         elif u.path=="/api/live" and not u.query:
             try: self.send(200,live_request({"op":"state"}))
             except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable"})
-        elif u.path=="/manual" and not u.query:
-            n=secrets.token_hex(16)
-            desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
-            page=MANUAL_PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
-            self.send(200,page,"text/html; charset=utf-8",nonce=n)
         elif u.path=="/api/manual":
             try:
                 q=parse_qs(u.query,max_num_fields=1)

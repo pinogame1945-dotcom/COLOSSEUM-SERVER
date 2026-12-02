@@ -337,7 +337,10 @@ jobs:
                   except urllib.error.HTTPError as e: return e.code,e.read()
               try:
                   assert req("/api/state",False)[0]==401
-                  assert b"COLOSSEUM ARENA" in req("/")[1]
+                  assert req("/")[0]==404
+                  assert req("/live")[0]==404
+                  assert req("/api/session",False)[0]==401
+                  assert json.loads(req("/api/session")[1])["csrf"]==a.CSRF
                   assert req("/api/state?after=-1")[0]==400
                   body=json.dumps(dict(kind="send",request_id="f"*32,text="test",turns=1)).encode()
                   assert req("/api/command",origin="null",token=a.CSRF,data=body)[0]==403
@@ -489,7 +492,7 @@ jobs:
                   except urllib.error.HTTPError as e: return e.code,e.read()
               try:
                   assert req("/manual",False)[0]==401
-                  assert b"DESKTOP CONNECTOR" in req("/manual")[1]
+                  assert req("/manual")[0]==404
                   assert req("/api/manual?id=wrong")[0]==400
                   body=json.dumps(dict(kind="create",id="c"*32,text="test")).encode()
                   assert req("/api/manual",origin="null",token=a.CSRF,data=body)[0]==403
@@ -510,3 +513,11 @@ jobs:
         run: |
           bash -n upgrade-live-ui.sh
           python3 -c 'import arena,re; print(re.search(r"<script[^>]*>(.*?)</script>",arena.LIVE_PAGE,re.S).group(1))' | node --check
+
+      - name: Test unified native relay and automatic conversation flow
+        run: |
+          python3 -m py_compile extension_bridge.py arena.py
+          python3 extension_bridge.py --test
+          node --check extension/worker.js
+          node --check extension/adapter.js
+          node tests/foreground-relay.cjs
