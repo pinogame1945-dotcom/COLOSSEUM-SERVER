@@ -253,6 +253,10 @@ class Bridge:
                     if isinstance(ids,list) and 0<len(ids)<=256 and all(isinstance(v,str) and v for v in ids):
                         anchor=(len(ids)==1 if not j["marker"] else ids.count(j["marker"])==1 and ev.get("prior")==j["marker"])
                         replacement=bool(anchor and ev.get("adjacent") is True and ev.get("unique") is True and ids[-1]==marker and ids.count(marker)==1 and j["post"] not in ids and r.get("matched") is True and r.get("complete") is True and r.get("busy") is False)
+            if a=="モガドール" and j["post"] and j["post"]!=marker and j["url"]==u and len(marker)<=512 and r.get("matched") is True and (r.get("busy") is True or r.get("complete") is not True):
+                self.candidates.pop(i,None)
+                self.update(i,detail="Muse 投稿IDの確定待ち（回答生成中）")
+                return {"ok":True}
             if len(marker)>512 or r.get("matched") is not True or (j["post"] and j["post"]!=marker and not replacement):
                 self.update(i,state="UNCERTAIN",detail="unexpected post");return {"ok":True}
             if j["url"]!=u and not (home(j["url"]) and not home(u) and not j["marker"] and not j["post"]):
@@ -470,6 +474,30 @@ def test():
         u=NEW_URL[a];scan()
         assert b.navigation[a]["state"]=="COMPLETE"
         assert b.current_conversation(a)["url"]==u
+        a="モガドール";u=NEW_URL[a];scan()
+        i="6"*32
+        b.command(dict(op="submit",id=i,agent=a,text="muse first"))
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker=""))
+        ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+        ext("ext_observe",result=dict(status="ok",url=u,marker="home-post",matched=True,complete=False,busy=True))
+        assert b.row(i)["post"] is None
+        u="https://muse.ai/thread/12345678-1234-1234-1234-123456789abc";scan()
+        ext("ext_observe",result=dict(status="ok",url=u,marker="temporary",matched=True,complete=False,busy=True))
+        assert b.row(i)["post"]=="temporary"
+        ext("ext_observe",result=dict(status="ok",url=u,marker="real",matched=True,complete=False,busy=True))
+        assert b.row(i)["post"]=="temporary" and b.row(i)["state"]=="WAITING"
+        result=dict(status="ok",url=u,marker="real",replyId="reply",reply="answer",matched=True,complete=True,busy=False,museEvidence=dict(ids=["real"],prior="",adjacent=True,unique=True))
+        ext("ext_observe",result=result)
+        b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
+        ext("ext_observe",result=result)
+        assert b.row(i)["state"]=="COMPLETE" and b.row(i)["post"]=="real" and b.current_conversation(a)["url"]==u
+        i="7"*32
+        b.command(dict(op="submit",id=i,agent=a,text="muse wrong receipt"))
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="real"))
+        ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+        ext("ext_observe",result=dict(status="ok",url=u,marker="temp2",matched=True,complete=False,busy=True))
+        ext("ext_observe",result=dict(result,marker="unexpected",museEvidence=dict(ids=["other","unexpected"],prior="other",adjacent=True,unique=True)))
+        assert b.row(i)["state"]=="UNCERTAIN"
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
