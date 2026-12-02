@@ -3,7 +3,9 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo "Run as root"; exit 1; }
 cd -- "$(dirname -- "$0")"
 python3 -m py_compile extension_bridge.py arena.py
-python3 extension_bridge.py --test
+test_output=$(python3 extension_bridge.py --test)
+printf "%s\n" "$test_output"
+[[ "$test_output" == *"Extension automated relay offline regression PASS"* ]] || { echo "ERROR: offline test did not report PASS"; exit 1; }
 python3 -m json.tool extension/manifest.json >/dev/null
 if command -v node >/dev/null; then
     node --check extension/worker.js
@@ -22,7 +24,9 @@ cp -a "$dest/extension_bridge.py" "$backup/extension_bridge.py"
 cp -a "$arena" "$backup/arena.py"
 restore(){
     trap - ERR
-    echo "Upgrade failed; restoring v0.5.0 code"
+    echo "Upgrade failed; restoring previous code"
+    systemctl show colosseum-desktop colosseum-arena -p Id -p ActiveState -p Result --no-pager || true
+    journalctl -u colosseum-desktop -u colosseum-arena --since "2 minutes ago" --no-pager | grep -Ei "Traceback|Error:|failed|exception" | grep -vEi "dbus|vulkan|gpu" | tail -n 5 | cut -c1-160 || true
     install -o root -g root -m 0755 "$backup/extension_bridge.py" "$dest/extension_bridge.py"
     rm -f "$dest/extension/worker.js"
     cp -a "$backup/extension/." "$dest/extension/"
