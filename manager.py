@@ -9,11 +9,27 @@ import time
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
+from collections import deque
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 RELEASE = os.path.basename(os.path.dirname(os.path.realpath(__file__)))
 LOCK = Lock()
 PREVIOUS = None
+EVENT_LOCK = Lock()
+EVENTS = deque(maxlen=300)
+JST = timezone(timedelta(hours=9))
+
+def event(kind, detail):
+    entry = dict(time=datetime.now(JST).isoformat(timespec="seconds"), kind=kind, detail=detail)
+    with EVENT_LOCK:
+        EVENTS.append(entry)
+
+def events():
+    with EVENT_LOCK:
+        return list(EVENTS)
+
+def diagnostic():
+    return dict(status=status(), events=events(), scope="Manager process only; volatile; no credentials, request headers or client addresses")
 
 def memory():
     with open("/proc/meminfo", encoding="utf-8") as f:
@@ -71,7 +87,8 @@ body{margin:0 auto;max-width:680px;padding:20px}h1{font-size:22px;margin:0 0 4px
 .val{font-size:22px;font-weight:650;margin:9px 0;overflow-wrap:anywhere}.detail{font-size:12px;color:#a7b4c8}
 progress{width:100%;height:8px;accent-color:#81a9eb}.wide{grid-column:1/-1}#connection{margin:16px 0;color:#a7b4c8}
 canvas{width:100%;height:120px;display:block;margin:12px 0 4px}.netrow{padding:10px 0;border-top:1px solid #344052;font-size:13px;overflow-wrap:anywhere}.legend{font-size:12px;color:#a7b4c8}.legend b{color:#81a9eb}.legend strong{color:#6dd6ad}
-</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.2.1 / MONITOR</div>
+button,.action{display:inline-block;border:1px solid #526681;border-radius:8px;padding:10px 12px;color:#c2d8ff;background:#202c3c;text-decoration:none;font:inherit;cursor:pointer;margin:4px 4px 4px 0}#events{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace;color:#b9c8dc}.actions{margin:8px 0}
+</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.2.2 / MONITOR</div>
 <div class="grid">
 <div class="card"><div class="label">CPU</div><div class="val" id="cpu">--</div><progress id="cp" max="100"></progress><div class="detail" id="cores"></div></div>
 <div class="card"><div class="label">MEMORY</div><div class="val" id="mem">--</div><progress id="mp" max="100"></progress><div class="detail" id="mt"></div></div>
@@ -81,10 +98,20 @@ canvas{width:100%;height:120px;display:block;margin:12px 0 4px}.netrow{padding:1
 <div class="card wide"><div class="label">NETWORK / インターフェース別</div><div id="network" class="detail">計測中</div><div class="detail">VPNと物理NICを合算しない</div></div>
 <div class="card wide"><div class="label">SERVER / JST</div><div class="val" id="clock">--</div><div class="detail" id="processes"></div></div>
 <div class="card wide"><div class="label">UPTIME</div><div class="val" id="uptime">--</div><div class="detail" id="load"></div></div></div>
-<p><a id="deploy" style="color:#81a9eb" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
+<section class="card" style="margin-top:12px"><div class="label">MANAGER LOG / 診断</div><div class="detail">最大300件・再起動で消去・MANAGER自身のイベントのみ</div><div class="actions"><button type="button" id="log-refresh">ログ更新</button><a class="action" href="/download/diagnostics.json" download>診断ログ保存</a></div><pre id="events">計測中...</pre></section>
+<p><a id="deploy" class="action" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
 <script>
 document.getElementById('deploy').href='http://'+location.hostname+':8766/';
 const el=id=>document.getElementById(id), set=(id,v)=>el(id).textContent=v;
+async function refreshLogs(){
+ try{
+ const r=await fetch('/api/events',{cache:'no-store'});if(!r.ok)throw Error('HTTP');
+ const data=await r.json();
+ set('events',data.events.slice().reverse().map(x=>x.time+' '+x.kind+' '+x.detail).join('\\n')||'ログなし');
+ }catch(e){set('events','ログ取得失敗');}
+}
+el('log-refresh').addEventListener('click',refreshLogs);
+refreshLogs();
 const gib=n=>(n/1073741824).toFixed(2)+' GiB';
 function meter(id,v,t){el(id).value=t?100*v/t:0;}
 const history=[];let lastNetwork=null;
@@ -129,10 +156,28 @@ finally{setTimeout(refresh,3000);}
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        attachment = False
         if self.path == "/":
+            event("INFO", "Dashboard opened")
             payload, kind = PAGE.encode(), "text/html; charset=utf-8"
         elif self.path == "/api/status":
-            payload, kind = json.dumps(status()).encode(), "application/json"
+            try:
+                payload, kind = json.dumps(status()).encode(), "application/json"
+            except Exception as exc:
+                event("ERROR", "Status collection failed: "+type(exc).__name__)
+                self.send_error(503, "Status unavailable")
+                return
+        elif self.path == "/api/events":
+            payload, kind = json.dumps({"events":events()}).encode(), "application/json"
+        elif self.path == "/download/diagnostics.json":
+            try:
+                event("INFO", "Diagnostic export requested")
+                payload, kind = json.dumps(diagnostic(), ensure_ascii=False, indent=2).encode(), "application/json; charset=utf-8"
+                attachment = True
+            except Exception as exc:
+                event("ERROR", "Diagnostic collection failed: "+type(exc).__name__)
+                self.send_error(503, "Diagnostics unavailable")
+                return
         elif self.path == "/health":
             payload, kind = b"ok\n", "text/plain"
         else:
@@ -141,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(payload)))
+        if attachment:
+            self.send_header("Content-Disposition", 'attachment; filename="colosseum-manager-diagnostics.json"')
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -149,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
     def log_message(self, fmt, *args):
         pass
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
 
 def main():
     p = argparse.ArgumentParser()
@@ -161,6 +211,7 @@ def main():
     cpu()
     print(f"COLOSSEUM MANAGER {VERSION} starting on {ip}:{a.port}", flush=True)
     with ThreadingHTTPServer((str(ip), a.port), Handler) as server:
+        event("INFO", "Manager started: "+VERSION+" / "+RELEASE[:12])
         server.serve_forever()
 
 if __name__ == "__main__":
