@@ -4,6 +4,7 @@ from pathlib import Path
 pw=types.ModuleType("playwright")
 pw.sync_api=types.ModuleType("playwright.sync_api")
 pw.sync_api.sync_playwright=lambda:None
+pw.sync_api.TimeoutError=TimeoutError
 sys.modules["playwright"]=pw
 sys.modules["playwright.sync_api"]=pw.sync_api
 import live_browser as b
@@ -74,6 +75,17 @@ def test():
         a.command(dict(op="stop",id="d"*32))
         assert a.row("d"*32)["state"]=="STOPPED"
         a.db.close()
+    class IdleContext:
+        def wait_for_event(self,event,timeout):
+            assert event=="close" and timeout==50
+            raise TimeoutError()
+    class ClosedContext:
+        def wait_for_event(self,event,timeout):
+            assert event=="close"
+            return None
+    assert b.wait_context(IdleContext()) is True
+    assert b.wait_context(ClosedContext()) is False
     print("Live relay offline regression PASS")
+    print("Context lifecycle regression PASS")
 
 if __name__=="__main__":test()
