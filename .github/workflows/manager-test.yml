@@ -20,6 +20,10 @@ jobs:
           assert s["memory_total"] > 0
           assert 0 <= s["memory_used"] <= s["memory_total"]
           assert s["disk_total"] > 0
+          assert s["server_time"].endswith("+09:00")
+          assert s["manager_pid"] > 0 and s["process_count"] > 0
+          assert all(n["name"] != "lo" and n["rx_bytes"] >= 0 and n["tx_bytes"] >= 0 for n in s["network"])
+          assert b'id="history"' in manager.PAGE.encode()
           server = manager.ThreadingHTTPServer(("127.0.0.1", 0), manager.Handler)
           t = threading.Thread(target=server.serve_forever, daemon=True)
           t.start()
