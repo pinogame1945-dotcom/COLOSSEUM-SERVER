@@ -321,18 +321,18 @@ def live_request(data):
 LIVE_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM LIVE ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:760px;margin:auto;padding:12px}a{color:#9cbff9}h2{margin:8px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:100px;resize:vertical}button{margin:4px}button:disabled{opacity:.45}#draft{background:#285478}.job{padding:12px;background:#1b2534;border:1px solid #344052;border-radius:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.prompt{background:#253e55;padding:10px;border-radius:8px}.reply{margin-top:10px}.detail,small,#status{color:#a7b4c8}#notice{position:sticky;bottom:0;background:#202b3b;padding:10px}button.approve{background:#285478}button.stop{background:#693e42}
-</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.5.1 / Chromium拡張機能・ARENA投稿許可</small>
+</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.5.2 / Chromium拡張機能・直接投稿</small>
 <p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a>　<a href="/">模擬ARENA</a></p>
 <div id="status">接続中</div>
 <p><small>連携が許可されているサービスに限り使用してください。認証・利用制限の回避は行いません。</small></p>
 <label>送信先 <select id="agent"><option>ChatGPT</option><option>モガドール</option><option>Claude</option></select></label>
-<textarea id="text" maxlength="16000" placeholder="議題・発言を入力"></textarea><button id="draft">下書き準備</button>
+<textarea id="text" maxlength="16000" placeholder="議題・発言を入力"></textarea><button id="draft">投稿</button>
 <div id="jobs"></div><div id="notice" role="status"></div>
 <script nonce="__NONCE__">
 const csrf="__CSRF__",el=id=>document.getElementById(id),notice=t=>el("notice").textContent=t;
 const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
 let busy=false,polling=false,pending=null,shown="";
-const states={DRAFTING:"入力中",DRAFT:"投稿許可待ち",QUEUED:"処理待ち",READY:"入力確認済み",SENDING:"投稿処理中",WAITING:"回答待ち",COMPLETE:"回答完了",BLOCKED:"停止・要確認",UNCERTAIN:"結果不明・再送禁止",STOPPED:"追跡停止"};
+const states={DRAFTING:"入力中",DRAFT:"旧下書き・追跡停止してください",QUEUED:"処理待ち",READY:"入力確認済み",SENDING:"投稿処理中",WAITING:"回答待ち",COMPLETE:"回答完了",BLOCKED:"停止・要確認",UNCERTAIN:"結果不明・再送禁止",STOPPED:"追跡停止"};
 function render(s){
  if(!s.ok)throw Error(s.error||"Bridge error");
  el("status").textContent=(s.online===false?"拡張機能 OFFLINE / ":"")+Object.entries(s.tabs).map(([a,n])=>a+" "+(n===1?"接続":n===0?"未接続":"複数タブ")).join(" / ");
@@ -344,9 +344,6 @@ function render(s){
   const p=document.createElement("div");p.className="prompt";p.textContent="YOU\n"+j.prompt;
   const detail=document.createElement("div");detail.className="detail";detail.textContent=j.detail||"";
   d.append(head,p,detail);
-  if(j.state==="DRAFT"){
-   const b=document.createElement("button");b.className="approve";b.textContent="投稿許可";b.onclick=()=>command({op:"approve",id:j.id});d.append(b);
-  }
   if(["DRAFT","QUEUED","READY","WAITING","UNCERTAIN","DRAFTING","SENDING"].includes(j.state)){
    const b=document.createElement("button");b.className="stop";b.textContent="追跡停止";b.onclick=()=>{if(confirm("追跡を停止します。既に発行した投稿操作や生成は取り消せません。"))command({op:"stop",id:j.id});};d.append(b);
   }
@@ -363,14 +360,14 @@ async function command(data){
  if(busy)return;busy=true;el("draft").disabled=true;
  try{const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(data)});
  const s=await r.json();if(!r.ok||!s.ok){if(r.status<500)pending=null;throw Error(s.error||"HTTP "+r.status);}
- if(data.op==="draft"){if(el("text").value===data.text)el("text").value="";pending=null;}
- render(s);notice("受付成功");
+ if(data.op==="submit"){if(el("text").value===data.text)el("text").value="";pending=null;}
+ render(s);notice(data.op==="submit"?"投稿受付済み":"受付成功");
  }catch(e){notice("操作失敗 / "+e.message+"。同じ操作を再試行する前に状態を確認してください。");}
  finally{busy=false;el("draft").disabled=false;}
 }
 el("draft").onclick=()=>{
  const agent=el("agent").value,text=el("text").value;if(!text.trim()){notice("文章を入力してください");return;}
- if(!pending||pending.agent!==agent||pending.text!==text)pending={op:"draft",id:rid(),agent,text};
+ if(!pending||pending.agent!==agent||pending.text!==text)pending={op:"submit",id:rid(),agent,text};
  command(pending);
 };poll();
 </script></body></html>"""
@@ -445,7 +442,7 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
             if self.path=="/api/live":
-                if data.get("op") not in ("draft","approve","stop"): raise ValueError()
+                if data.get("op") not in ("submit","draft","approve","stop"): raise ValueError()
                 try: result=live_request(data)
                 except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable; check state before retry"});return
                 self.send(200 if result.get("ok") else 409,result)
