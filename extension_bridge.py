@@ -84,7 +84,7 @@ class Bridge:
         self.db.execute("CREATE TABLE IF NOT EXISTS round_turns(batch TEXT PRIMARY KEY,seed TEXT NOT NULL,turn INTEGER NOT NULL)")
         self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic resend' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING','QUEUED','READY')")
         self.db.commit()
-        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={};self.navigation={};self.active_room=None
+        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={};self.navigation={};self.active_room=None;self.auto_limits={}
     def members(self,i):
         return {r["agent"]:r["url"] for r in self.db.execute("SELECT agent,url FROM room_members WHERE room=?",(i,))}
     def room_ready(self,i,a):
@@ -163,6 +163,7 @@ class Bridge:
         ready={a:self.room_ready(i,a) for a in m}
         self.active_room=i
         if old!=i:
+            if old is not None:self.auto_limits.pop(old,None)
             # Room selection is navigation, not a global job lock. End tracking of
             # the old physical tabs before repurposing them; keep all history.
             for j in self.active():
@@ -181,7 +182,23 @@ class Bridge:
             nav_id=hashlib.sha256((i+a+str(time.time_ns())).encode()).hexdigest()[:32]
             self.navigation[a]=dict(id=nav_id,room=i,target=target,state="QUEUED",tab=t["tab"] if t else None,previous=t["url"] if t else None,deadline=time.time()+45,detail="会話画面を準備中")
         return self.room_state(i)
-    def room_command(self,d):
+    def advance_round(self):
+        i=self.active_room
+        if i not in self.auto_limits:return
+        preview=self.round_preview(i)
+        if preview["status"] in ("idle","stopped"):
+            self.auto_limits.pop(i,None)
+            return
+        if preview["status"]!="ready":return
+        if preview["turn"]>=self.auto_limits[i]:
+            self.auto_limits.pop(i,None)
+            with self.db:self.db.execute("UPDATE room_rounds SET stopped=1 WHERE room=?",(i,))
+            return
+        try:self.room_command(dict(op="round_next",room=i,id=preview["token"]),automatic=True)
+        except ValueError:
+            return
+
+    def room_command(self,d,automatic=False):
         op=d["op"];i=d.get("room")
         if op=="room_list":return self.room_state()
         if not isinstance(i,str) or not re.fullmatch("[a-f0-9]{32}",i):raise ValueError("Invalid room")
@@ -210,10 +227,13 @@ class Bridge:
             return self.room_state(i)
         if op=="round_stop":
             if not self.members(i):raise ValueError("Room not found")
+            self.auto_limits.pop(i,None)
             self.db.execute("UPDATE room_rounds SET stopped=1 WHERE room=?",(i,));self.db.commit()
             return self.room_state(i)
         turn=None
         if op=="round_next":
+            # Older Android clients may still call this; it is no longer an approval.
+            if not automatic:return self.room_state(i)
             token=d.get("id")
             if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):raise ValueError("Invalid turn ID")
             if self.db.execute("SELECT 1 FROM round_turns t JOIN room_batches b ON b.id=t.batch WHERE t.batch=? AND b.room=?",(token,i)).fetchone():return self.room_state(i)
@@ -235,6 +255,8 @@ class Bridge:
             if any(j["agent"]==a for j in self.active()):
                 raise ValueError(a+"：現在の回答を取得中です")
         payload=p if turn else self.conversation_payload(i,actual[0],[],"round" if len(targets)>1 else "human",human=p)
+        rounds=d.get("rounds",3)
+        if not turn and (type(rounds)!=int or not 0<=rounds<=1000):raise ValueError("Invalid rounds")
         now=time.time()
         with self.db:
             self.db.execute("INSERT INTO room_batches VALUES(?,?,?,?,?)",(batch,i,p,json.dumps(targets,ensure_ascii=False),now))
@@ -251,6 +273,9 @@ class Bridge:
                 self.db.execute("INSERT OR REPLACE INTO room_rounds VALUES(?,?,?,?,0)",(i,batch,batch,0))
             else:self.db.execute("UPDATE room_rounds SET stopped=1 WHERE room=?",(i,))
             self.db.execute("UPDATE rooms SET updated=?,title=CASE WHEN title='新しいチャット' THEN ? ELSE title END WHERE id=?",(now," ".join(p.split())[:40],i))
+        if not turn:
+            if len(m)>1 and set(targets)==set(m):self.auto_limits[i]=rounds*len(m) if rounds else float("inf")
+            else:self.auto_limits.pop(i,None)
         return self.room_state(i)
     def current_conversation(self,a):
         r=self.db.execute("SELECT c.* FROM conversation_current x JOIN conversation_catalog c ON x.conversation=c.id WHERE x.agent=?",(a,)).fetchone()
@@ -319,6 +344,7 @@ class Bridge:
             ids.add(tab);tabs[a].append(dict(tab=tab,url=u))
         if self.epoch!=epoch:
             self.active_room=None
+            self.auto_limits.clear()
             for j in self.active():
                 self.update(j["id"],state="UNCERTAIN",detail="extension connection changed; no automatic resend")
             self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='extension connection changed before approval' WHERE state='DRAFT'")
@@ -330,6 +356,7 @@ class Bridge:
                 if n["state"] in ("QUEUED","OPENING","LOADING"):n.update(state="FAILED",detail="接続変更。新規会話は再実行しない")
         self.epoch=epoch;self.tabs=tabs;self.seen=time.monotonic()
         self.expire()
+        self.advance_round()
         result=[]
         for j in self.active():
             i=j["id"];t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
@@ -833,10 +860,8 @@ def room_test():
         preview=b.round_preview(one)
         assert preview["status"]=="ready" and preview["agent"]=="モガドール"
         assert "[YOU]\nhello" in preview["text"] and "[ChatGPT]\nanswer" in preview["text"]
-        reject(lambda:b.command(dict(op="round_next",room=one,id="f"*32)))
-        token=preview["token"]
-        b.command(dict(op="round_next",room=one,id=token))
-        b.command(dict(op="round_next",room=one,id=token))
+        scan() # No next-turn button or approval request.
+        scan() # Repeated scans must not enqueue the same turn twice.
         assert len(b.active())==1 and b.active()[0]["agent"]=="モガドール"
         assert b.round_preview(one)["status"]=="waiting"
         _,prompt=finish("モガドール","next answer","post-m")
@@ -847,8 +872,7 @@ def room_test():
         saved=dict(urls)
         assert b.members(one)==saved and b.room_state(one)["room"]["title"]=="hello"
         # An old unfinished job must not prevent navigation or a new submission.
-        token2=b.round_preview(one)["token"]
-        b.command(dict(op="round_next",room=one,id=token2))
+        scan()
         old=b.active()[0]["id"];b.update(old,state="UNCERTAIN")
         b.command(dict(op="room_create",room=two,agents=["ChatGPT"],title="Second"))
         nav()
@@ -872,7 +896,7 @@ def room_test():
         b.db.close()
     print("Room isolation, history, multi-target and restore offline regression PASS")
     ready_route_test()
-    print("Human-approved round robin and stop regression PASS")
+    print("Automatic round robin and stop regression PASS")
 
 def ready_route_test():
     import tempfile
