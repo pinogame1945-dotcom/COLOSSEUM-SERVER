@@ -72,3 +72,35 @@ jobs:
                   else: raise AssertionError("CI gate must reject")
               assert deploy.selected()==old
           PY
+      - name: Test deployment form origin protection
+        run: |
+          python3 - <<'PY'
+          import deploy, threading, urllib.request, urllib.error, urllib.parse
+          from unittest.mock import patch
+          server = deploy.ThreadingHTTPServer(("127.0.0.1", 0), deploy.Handler)
+          deploy.HOST = "127.0.0.1:" + str(server.server_port)
+          deploy.AUTH = "Basic test"
+          base = "http://" + deploy.HOST
+          t = threading.Thread(target=server.serve_forever, daemon=True)
+          t.start()
+          def post(origin, token):
+              data = urllib.parse.urlencode(dict(csrf=token,sha="b"*40)).encode()
+              req = urllib.request.Request(base+"/update", data=data, headers={"Authorization":deploy.AUTH,"Origin":origin,"Content-Type":"application/x-www-form-urlencoded"})
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as r:
+                      return r.status
+              except urllib.error.HTTPError as e:
+                  return e.code
+          try:
+              with patch.object(deploy,"selected",return_value="a"*40), patch.object(deploy,"previous",return_value=None), patch.object(deploy,"job",side_effect=lambda *a: deploy.LOCK.release()):
+                  req=urllib.request.Request(base+"/",headers={"Authorization":deploy.AUTH})
+                  with urllib.request.urlopen(req,timeout=5) as r:
+                      assert r.headers["Referrer-Policy"]=="same-origin"
+                  assert post("null",deploy.CSRF)==403
+                  assert post("https://example.org",deploy.CSRF)==403
+                  assert post(base,"wrong")==400
+                  assert post(base,deploy.CSRF)==202
+          finally:
+              server.shutdown()
+              server.server_close()
+          PY
