@@ -500,3 +500,9 @@ jobs:
                   server.shutdown()
                   server.server_close()
           PY
+      - name: Test live relay explicit approval and durable receipts
+        run: |
+          bash -n upgrade-live-arena.sh desktop-session-live.sh
+          node --check live_adapters.js
+          python3 -m py_compile live_browser.py arena.py
+          python3 test_live_relay.py
