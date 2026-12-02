@@ -25,7 +25,7 @@ class Bridge:
         self.db.execute("CREATE TABLE IF NOT EXISTS extension_jobs(id TEXT PRIMARY KEY,tab INTEGER NOT NULL)")
         self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic resend' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING','QUEUED','READY')")
         self.db.commit()
-        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={}
+        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={}
     def row(self,i):
         r=self.db.execute("SELECT * FROM jobs WHERE id=?",(i,)).fetchone()
         return dict(r) if r else None
@@ -40,6 +40,18 @@ class Bridge:
                 self.update(j["id"],state="UNCERTAIN",detail="timeout; no automatic resend")
                 self.candidates.pop(j["id"],None)
                 self.missing_since.pop(j["id"],None)
+                self.observe_gap_since.pop(j["id"],None)
+    def observation_gap(self,j,reason):
+        # A post has already been issued. Only defer a read; never retry a mutation.
+        i=j["id"]
+        self.candidates.pop(i,None)
+        since=self.observe_gap_since.setdefault(i,time.monotonic())
+        if time.monotonic()-since<15:
+            self.update(i,detail="投稿済み。回答画面の確定待ち / "+reason)
+        else:
+            self.update(i,state="UNCERTAIN",detail=reason+" persisted; no automatic resend")
+            self.observe_gap_since.pop(i,None)
+        return {"ok":True}
     def state(self):
         self.expire()
         online=self.epoch is not None and time.monotonic()-self.seen<15
@@ -59,6 +71,7 @@ class Bridge:
             self.db.commit()
             self.candidates.clear()
             self.missing_since.clear()
+            self.observe_gap_since.clear()
         self.epoch=epoch;self.tabs=tabs;self.seen=time.monotonic()
         self.expire()
         result=[]
@@ -119,12 +132,15 @@ class Bridge:
                 self.update(i,state="STOPPED",detail="追跡停止。発行済み操作は取り消さない")
                 self.candidates.pop(i,None)
                 self.missing_since.pop(i,None)
+                self.observe_gap_since.pop(i,None)
             return self.state()
         a=d.get("agent");u=d.get("url");tab=d.get("tab")
         t=self.db.execute("SELECT tab FROM extension_jobs WHERE id=?",(i,)).fetchone()
         if a!=j["agent"] or not route(a,u) or not t or type(tab)!=int or t["tab"]!=tab or self.tabs[a]!=[dict(tab=tab,url=u)]:raise ValueError("Wrong tab")
         if op=="ext_fail":
-            if j["state"] in ("QUEUED","DRAFTING","READY","SENDING","WAITING"):
+            if j["state"]=="WAITING":
+                return self.observation_gap(j,"observation interrupted")
+            if j["state"] in ("QUEUED","DRAFTING","READY","SENDING"):
                 self.update(i,state="UNCERTAIN",detail="browser operation uncertain; no automatic resend")
                 self.candidates.pop(i,None)
             return {"ok":True}
@@ -153,8 +169,16 @@ class Bridge:
             return {"ok":True}
         if op=="ext_observe":
             if j["state"]!="WAITING" or j["marker"] is None:raise ValueError("Not waiting")
-            if r.get("status") in ("origin","route_not_supported","artifact_not_supported","response_ambiguous","thread_changed","access_check"):
-                self.update(i,state="UNCERTAIN",detail=r["status"]);return {"ok":True}
+            status=r.get("status")
+            if status=="route_not_supported" or (status=="thread_changed" and home(j["url"]) and not j["marker"] and not j["post"]):
+                return self.observation_gap(j,status)
+            if status in ("origin","artifact_not_supported","response_ambiguous","thread_changed","access_check"):
+                self.update(i,state="UNCERTAIN",detail=status)
+                self.observe_gap_since.pop(i,None)
+                self.candidates.pop(i,None)
+                return {"ok":True}
+            if status=="ok" and r.get("url")==u:
+                self.observe_gap_since.pop(i,None)
             if r.get("status")!="ok" or r.get("url")!=u:
                 self.candidates.pop(i,None);return {"ok":True}
             marker=r.get("marker");reply=r.get("reply");rid=r.get("replyId")
@@ -254,9 +278,16 @@ def test():
         reject(lambda:ext("ext_begin_send"))
         u="https://chatgpt.com/c/abc";scan()
         assert i not in b.missing_since
+        ext("ext_observe",result=dict(status="route_not_supported"))
+        assert b.row(i)["state"]=="WAITING"
+        scan()
+        ext("ext_fail")
+        assert b.row(i)["state"]=="WAITING"
+        reject(lambda:ext("ext_begin_send"))
         r=dict(status="ok",url=u,marker="post",replyId="reply",reply="answer",matched=True,complete=True,busy=False)
         ext("ext_observe",result=dict(r,marker="",reply="stale"))
         assert b.row(i)["post"] is None and b.row(i)["reply"] is None
+        assert i not in b.observe_gap_since
         ext("ext_observe",result=r)
         assert b.row(i)["state"]=="WAITING"
         b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
@@ -330,6 +361,23 @@ def test():
         assert b.row(i)["state"]=="COMPLETE"
         b.command(request)
         assert b.row(i)["state"]=="COMPLETE"
+        i="3"*32
+        b.command(dict(op="submit",id=i,agent=a,text="route timeout"))
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="newpost"))
+        ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+        ext("ext_observe",result=dict(status="route_not_supported"))
+        b.observe_gap_since[i]=time.monotonic()-16
+        scan()
+        ext("ext_observe",result=dict(status="route_not_supported"))
+        assert b.row(i)["state"]=="UNCERTAIN"
+        reject(lambda:ext("ext_begin_send"))
+        b.command(dict(op="stop",id=i))
+        i="4"*32
+        b.command(dict(op="submit",id=i,agent=a,text="access check"))
+        ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="newpost"))
+        ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+        ext("ext_observe",result=dict(status="access_check"))
+        assert b.row(i)["state"]=="UNCERTAIN"
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
