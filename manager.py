@@ -5,13 +5,14 @@ import ipaddress
 import json
 import os
 import shutil
+import stat
 import time
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from collections import deque
 
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 RELEASE = os.path.basename(os.path.dirname(os.path.realpath(__file__)))
 LOCK = Lock()
 PREVIOUS = None
@@ -30,6 +31,26 @@ def events():
 
 def diagnostic():
     return dict(status=status(), events=events(), scope="Manager process only; volatile; no credentials, request headers or client addresses")
+
+LAB_REPORT = "/var/lib/colosseum-browser-lab/report.json"
+
+def lab_report():
+    try:
+        with os.fdopen(os.open(LAB_REPORT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            meta = os.fstat(f.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_size > 262144:
+                raise ValueError("Invalid report file")
+            data = f.read(262145)
+        if len(data) > 262144:
+            raise ValueError("Report too large")
+        report = json.loads(data)
+        if not isinstance(report, dict) or report.get("state") not in ("RUNNING", "PASS", "FAIL"):
+            raise ValueError("Invalid report")
+        return report
+    except FileNotFoundError:
+        return {"state":"NOT_READY"}
+    except (OSError, ValueError):
+        return {"state":"UNAVAILABLE"}
 
 def memory():
     with open("/proc/meminfo", encoding="utf-8") as f:
@@ -88,7 +109,7 @@ body{margin:0 auto;max-width:680px;padding:20px}h1{font-size:22px;margin:0 0 4px
 progress{width:100%;height:8px;accent-color:#81a9eb}.wide{grid-column:1/-1}#connection{margin:16px 0;color:#a7b4c8}
 canvas{width:100%;height:120px;display:block;margin:12px 0 4px}.netrow{padding:10px 0;border-top:1px solid #344052;font-size:13px;overflow-wrap:anywhere}.legend{font-size:12px;color:#a7b4c8}.legend b{color:#81a9eb}.legend strong{color:#6dd6ad}
 button,.action{display:inline-block;border:1px solid #526681;border-radius:8px;padding:10px 12px;color:#c2d8ff;background:#202c3c;text-decoration:none;font:inherit;cursor:pointer;margin:4px 4px 4px 0}#events{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace;color:#b9c8dc}.actions{margin:8px 0}
-</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.2.2 / MONITOR</div>
+</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.3.0 / MONITOR</div>
 <div class="grid">
 <div class="card"><div class="label">CPU</div><div class="val" id="cpu">--</div><progress id="cp" max="100"></progress><div class="detail" id="cores"></div></div>
 <div class="card"><div class="label">MEMORY</div><div class="val" id="mem">--</div><progress id="mp" max="100"></progress><div class="detail" id="mt"></div></div>
@@ -98,11 +119,25 @@ button,.action{display:inline-block;border:1px solid #526681;border-radius:8px;p
 <div class="card wide"><div class="label">NETWORK / インターフェース別</div><div id="network" class="detail">計測中</div><div class="detail">VPNと物理NICを合算しない</div></div>
 <div class="card wide"><div class="label">SERVER / JST</div><div class="val" id="clock">--</div><div class="detail" id="processes"></div></div>
 <div class="card wide"><div class="label">UPTIME</div><div class="val" id="uptime">--</div><div class="detail" id="load"></div></div></div>
+<section class="card" style="margin-top:12px"><div class="label">BROWSER LAB / オフライン検証</div><div id="lab-state" class="val">--</div><div class="detail" id="lab-meta"></div><div id="lab-tests"></div><div id="lab-samples"></div><a class="action" href="/download/browser-lab.json" download>検証レポート保存</a></section>
 <section class="card" style="margin-top:12px"><div class="label">MANAGER LOG / 診断</div><div class="detail">最大300件・再起動で消去・MANAGER自身のイベントのみ</div><div class="actions"><button type="button" id="log-refresh">ログ更新</button><a class="action" href="/download/diagnostics.json" download>診断ログ保存</a></div><pre id="events">計測中...</pre></section>
 <p><a id="deploy" class="action" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
 <script>
 document.getElementById('deploy').href='http://'+location.hostname+':8766/';
 const el=id=>document.getElementById(id), set=(id,v)=>el(id).textContent=v;
+async function refreshLab(){
+ try{
+ const r=await fetch('/api/browser-lab',{cache:'no-store'});if(!r.ok)throw Error('HTTP');
+ const a=await r.json();
+ set('lab-state',a.state);
+ set('lab-meta',a.updated_at?'更新 '+a.updated_at+' / Chromium '+(a.chromium||'--')+' / Playwright '+(a.playwright||'--'):'検証サービスのレポート待ち');
+ const tests=el('lab-tests'),samples=el('lab-samples');tests.replaceChildren();samples.replaceChildren();
+ for(const t of (a.tests||[])){const row=document.createElement('div');row.className='netrow';row.textContent=t.status+' | '+t.name+' | '+t.detail;tests.append(row);}
+ for(const t of (a.samples||[])){const row=document.createElement('div');row.className='netrow';row.textContent=t.phase+' | peak '+t.peak_mib+' MiB | CPU '+t.mean_cpu_cores+' cores | '+t.duration_s+'s';samples.append(row);}
+ }catch(e){set('lab-state','UNAVAILABLE');}
+ finally{setTimeout(refreshLab,5000);}
+}
+refreshLab();
 async function refreshLogs(){
  try{
  const r=await fetch('/api/events',{cache:'no-store'});if(!r.ok)throw Error('HTTP');
@@ -167,6 +202,9 @@ class Handler(BaseHTTPRequestHandler):
                 event("ERROR", "Status collection failed: "+type(exc).__name__)
                 self.send_error(503, "Status unavailable")
                 return
+        elif self.path in ("/api/browser-lab", "/download/browser-lab.json"):
+            payload, kind = json.dumps(lab_report(), ensure_ascii=False, indent=2).encode(), "application/json; charset=utf-8"
+            attachment = self.path.startswith("/download/")
         elif self.path == "/api/events":
             payload, kind = json.dumps({"events":events()}).encode(), "application/json"
         elif self.path == "/download/diagnostics.json":
@@ -187,7 +225,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(payload)))
         if attachment:
-            self.send_header("Content-Disposition", 'attachment; filename="colosseum-manager-diagnostics.json"')
+            filename = "colosseum-browser-lab.json" if self.path == "/download/browser-lab.json" else "colosseum-manager-diagnostics.json"
+            self.send_header("Content-Disposition", 'attachment; filename="'+filename+'"')
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
