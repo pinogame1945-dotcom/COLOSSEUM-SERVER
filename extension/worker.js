@@ -70,29 +70,28 @@ async function step(j){
 }
 async function openConversation(n){
  const fields={id:n.id,agent:n.agent};
- let tab=null;
+ let tab=null,reason="navigation_failed";
  try{
   const grant=await call("ext_open_claim",fields);
   const targets={"ChatGPT":["chatgpt.com","www.chatgpt.com"],"モガドール":["muse.ai"],"Claude":["claude.ai"]};
-  const starts={"ChatGPT":"https://chatgpt.com/","モガドール":"https://muse.ai/thread/new","Claude":"https://claude.ai/new"};
-  if(grant.url!==starts[n.agent])throw Error("Unexpected navigation URL");
+  if(route(grant.url)?.[0]!==n.agent||grant.url!==n.url){reason="invalid_target";throw Error("Unexpected navigation URL");}
   const all=await chrome.tabs.query({});
   const related=all.filter(t=>{
    try{return !t.incognito&&targets[n.agent].includes(new URL(t.pendingUrl||t.url).hostname);}catch(e){return false;}
   });
   // Never replace an authentication, challenge or otherwise unsupported page.
   if(grant.tab===null){
-   if(related.length)throw Error("Existing provider tab is not ready");
+   if(related.length){reason="existing_tab";throw Error("Existing provider tab is not ready");}
    tab=await chrome.tabs.create({url:grant.url,active:false});
   }else{
-   if(related.length!==1||related[0].id!==grant.tab)throw Error("Target tab changed");
+   if(related.length!==1||related[0].id!==grant.tab){reason="target_changed";throw Error("Target tab changed");}
    const t=related[0],r=route(t.url);
-   if(!r||r[0]!==n.agent||r[1]!==grant.previous||t.pendingUrl)throw Error("Target changed before navigation");
+   if(!r||r[0]!==n.agent||r[1]!==grant.previous||t.pendingUrl){reason="target_changed";throw Error("Target changed before navigation");}
    tab=await chrome.tabs.update(t.id,{url:grant.url});
   }
   await call("ext_open_done",{...fields,success:true,tab:tab.id});
  }catch(e){
-  if(port)try{await call("ext_open_done",{...fields,success:false});}catch(_){}
+  if(port)try{await call("ext_open_done",{...fields,success:false,reason});}catch(_){}
  }
 }
 async function tick(){
