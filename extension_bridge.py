@@ -205,6 +205,8 @@ def test():
         ext("ext_sent",result=dict(status="sent_click"))
         u="https://chatgpt.com/c/abc";scan()
         r=dict(status="ok",url=u,marker="post",replyId="reply",reply="answer",matched=True,complete=True,busy=False)
+        ext("ext_observe",result=dict(r,marker="",reply="stale"))
+        assert b.row(i)["post"] is None and b.row(i)["reply"] is None
         ext("ext_observe",result=r)
         assert b.row(i)["state"]=="WAITING"
         b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
@@ -218,6 +220,19 @@ def test():
         epoch="ffffffff-ffff-ffff-ffff-ffffffffffff";scan()
         assert b.row(i)["state"]=="UNCERTAIN"
         reject(lambda:ext("ext_begin_send"))
+        i="c"*32
+        b.command(dict(op="stop",id="b"*32))
+        b.command(dict(op="draft",id=i,agent=a,text="stop test"))
+        b.command(dict(op="approve",id=i))
+        b.command(dict(op="stop",id=i))
+        reject(lambda:ext("ext_claim"))
+        i="d"*32
+        b.command(dict(op="draft",id=i,agent=a,text="timeout test"))
+        b.command(dict(op="approve",id=i))
+        b.update(i,deadline=time.time()-1)
+        scan()
+        assert b.row(i)["state"]=="UNCERTAIN"
+        reject(lambda:ext("ext_claim"))
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
