@@ -109,7 +109,7 @@ class Relay:
                 self.change(id,state="UNCERTAIN",detail="timeout; no automatic resend");continue
             if not p or p.is_closed() or self.matching(j["agent"])!=[p]:
                 self.change(id,state="UNCERTAIN",detail="tab closed or changed");continue
-            try:r=self.run(p,agent=j["agent"],op="observe",body=j["prompt"])
+            try:r=self.run(p,agent=j["agent"],op="observe",body=j["prompt"],baseline=j["marker"])
             except Exception:continue
             if r.get("status") in ("origin","route_not_supported","artifact_not_supported","response_ambiguous"):
                 self.change(id,state="UNCERTAIN",detail=r["status"]);continue
@@ -126,7 +126,8 @@ class Relay:
                 self.change(id,state="UNCERTAIN",detail="unexpected post; no reply imported");continue
             if not j["post"]:
                 self.change(id,post=r["marker"],detail="post confirmed; awaiting reply")
-            if r["busy"] or not r["complete"] or not r["replyId"] or not r["reply"]:continue
+            if r["busy"] or not r["complete"] or not r["replyId"] or not r["reply"]:
+                self.candidates.pop(id,None);continue
             if r["replyId"]==r["marker"]:continue
             if len(r["reply"])>64000:
                 self.change(id,state="UNCERTAIN",detail="reply exceeds 64000 characters");continue
@@ -161,6 +162,15 @@ def main():
             executable_path=os.environ["CHROMIUM_EXECUTABLE"],headless=False,
             chromium_sandbox=True,no_viewport=True, args=["--restore-last-session"])
         try:
+            ctx.set_default_timeout(5000)
+            gate=ctx.new_page()
+            try:
+                gate.goto("chrome://sandbox/",wait_until="domcontentloaded",timeout=10000)
+                report=gate.locator("body").inner_text(timeout=5000)
+                if not re.search(r"Seccomp-BPF sandbox\s+Yes",report,re.I) or "adequately sandboxed" not in report.lower():
+                    raise RuntimeError("Chromium sandbox check failed")
+            finally:
+                gate.close()
             with socketserver.UnixStreamServer(SOCK,Handler) as server:
                 os.chmod(SOCK,0o660)
                 server.timeout=.5
