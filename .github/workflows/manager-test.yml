@@ -10,8 +10,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - run: bash -n install.sh
-      - run: python3 -m py_compile manager.py
+      - run: bash -n install.sh && bash -n install-v02.sh
+      - run: python3 -m py_compile manager.py deploy.py
       - name: Test status and HTTP handler
         run: |
           python3 - <<'PY'
@@ -26,9 +26,45 @@ jobs:
           try:
               base = "http://127.0.0.1:" + str(server.server_port)
               assert urllib.request.urlopen(base + "/health", timeout=5).read() == b"ok\n"
-              assert json.load(urllib.request.urlopen(base + "/api/status", timeout=5))["version"] == "0.1.0"
+              assert json.load(urllib.request.urlopen(base + "/api/status", timeout=5))["version"] == manager.VERSION
               assert b"COLOSSEUM MANAGER" in urllib.request.urlopen(base + "/", timeout=5).read()
           finally:
               server.shutdown()
               server.server_close()
+          PY
+      - name: Test deployment rollback and release isolation
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, os, tempfile
+          from pathlib import Path
+          from unittest.mock import patch
+          import deploy
+          old, new = "a"*40, "b"*40
+          with tempfile.TemporaryDirectory() as d:
+              deploy.STATE = Path(d)
+              (deploy.STATE/"releases"/old).mkdir(parents=True)
+              (deploy.STATE/"releases"/old/"manager.py").write_text("pass")
+              (deploy.STATE/"current").symlink_to("releases/"+old)
+              data = b"print('candidate')"
+              blob = hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+              with patch.object(deploy,"read_json",return_value=dict(type="file",encoding="base64",content=base64.b64encode(data).decode(),size=len(data),sha=blob)):
+                  mask=os.umask(0o077)
+                  try: deploy.stage(new)
+                  finally: os.umask(mask)
+              assert (deploy.STATE/"releases"/new).stat().st_mode & 0o777 == 0o755
+              with patch.object(deploy,"latest",return_value=new), patch.object(deploy,"tested",return_value=True), patch.object(deploy,"stage"), patch.object(deploy,"wait_health",side_effect=[False,True]):
+                  try: deploy.deploy(new)
+                  except RuntimeError: pass
+                  else: raise AssertionError("failed health should abort")
+              assert deploy.selected()==old and not (deploy.STATE/"pending").exists()
+              with patch.object(deploy,"latest",return_value=new), patch.object(deploy,"tested",return_value=True), patch.object(deploy,"stage"), patch.object(deploy,"wait_health",return_value=True):
+                  deploy.deploy(new)
+                  assert deploy.selected()==new and deploy.previous()==old
+                  deploy.deploy(old, rollback=True)
+                  assert deploy.selected()==old and deploy.previous()==new
+              with patch.object(deploy,"latest",return_value=new), patch.object(deploy,"tested",return_value=False):
+                  try: deploy.deploy(new)
+                  except ValueError: pass
+                  else: raise AssertionError("CI gate must reject")
+              assert deploy.selected()==old
           PY
