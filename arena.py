@@ -321,7 +321,7 @@ def live_request(data):
 LIVE_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM LIVE ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:760px;margin:auto;padding:12px}a{color:#9cbff9}h2{margin:8px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:100px;resize:vertical}button{margin:4px}button:disabled{opacity:.45}#draft{background:#285478}.job{padding:12px;background:#1b2534;border:1px solid #344052;border-radius:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.prompt{background:#253e55;padding:10px;border-radius:8px}.reply{margin-top:10px}.detail,small,#status{color:#a7b4c8}#notice{position:sticky;bottom:0;background:#202b3b;padding:10px}button.approve{background:#285478}button.stop{background:#693e42}
-</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.4.1 / 1回ごとの投稿許可</small>
+</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.5.0 / Chromium拡張機能・手動送信</small>
 <p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a>　<a href="/">模擬ARENA</a></p>
 <div id="status">接続中</div>
 <p><small>連携が許可されているサービスに限り使用してください。認証・利用制限の回避は行いません。</small></p>
@@ -332,10 +332,10 @@ LIVE_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="v
 const csrf="__CSRF__",el=id=>document.getElementById(id),notice=t=>el("notice").textContent=t;
 const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
 let busy=false,polling=false,pending=null,shown="";
-const states={DRAFTING:"準備中",DRAFT:"投稿許可待ち",SENDING:"送信確認中",WAITING:"回答待ち",COMPLETE:"回答完了",BLOCKED:"停止・要確認",UNCERTAIN:"結果不明・再送禁止",STOPPED:"追跡停止"};
+const states={DRAFTING:"準備中",DRAFT:"投稿許可待ち",SENDING:"下書き処理中",WAITING:"ブラウザ操作・回答待ち",COMPLETE:"回答完了",BLOCKED:"停止・要確認",UNCERTAIN:"結果不明・再送禁止",STOPPED:"追跡停止"};
 function render(s){
  if(!s.ok)throw Error(s.error||"Bridge error");
- el("status").textContent=Object.entries(s.tabs).map(([a,n])=>a+" "+(n===1?"接続":n===0?"未接続":"複数タブ")).join(" / ");
+ el("status").textContent=Object.entries(s.tabs).map(([a,n])=>a+" "+(s.mode==="extension"?(n?"操作確認済み":"操作未確認"):(n===1?"接続":n===0?"未接続":"複数タブ"))).join(" / ");
  const key=JSON.stringify(s.jobs);if(key===shown)return;shown=key;
  const frag=document.createDocumentFragment();
  for(const j of s.jobs){
@@ -345,7 +345,7 @@ function render(s){
   const detail=document.createElement("div");detail.className="detail";detail.textContent=j.detail||"";
   d.append(head,p,detail);
   if(j.state==="DRAFT"){
-   const b=document.createElement("button");b.className="approve";b.textContent="投稿許可";b.onclick=()=>command({op:"approve",id:j.id});d.append(b);
+   const b=document.createElement("button");b.className="approve";b.textContent="下書き受渡し許可";b.onclick=()=>command({op:"approve",id:j.id});d.append(b);
   }
   if(["DRAFT","WAITING","UNCERTAIN","DRAFTING","SENDING"].includes(j.state)){
    const b=document.createElement("button");b.className="stop";b.textContent="追跡停止";b.onclick=()=>{if(confirm("追跡を停止します。ブラウザ側の生成や下書きは変更しません。"))command({op:"stop",id:j.id});};d.append(b);
