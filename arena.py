@@ -321,7 +321,7 @@ def live_request(data):
 LIVE_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM LIVE ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:760px;margin:auto;padding:12px}a{color:#9cbff9}h2{margin:8px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:100px;resize:vertical}button{margin:4px}button:disabled{opacity:.45}#draft{background:#285478}.job{padding:12px;background:#1b2534;border:1px solid #344052;border-radius:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.prompt{background:#253e55;padding:10px;border-radius:8px}.reply{margin-top:10px}.detail,small,#status{color:#a7b4c8}#notice{position:sticky;bottom:0;background:#202b3b;padding:10px}button.approve{background:#285478}button.stop{background:#693e42}
-</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.4.0 / 1回ごとの投稿許可</small>
+</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.4.1 / 1回ごとの投稿許可</small>
 <p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a>　<a href="/">模擬ARENA</a></p>
 <div id="status">接続中</div>
 <p><small>連携が許可されているサービスに限り使用してください。認証・利用制限の回避は行いません。</small></p>
