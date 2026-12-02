@@ -41,7 +41,9 @@ async function run(j,args){
  if(matches.length!==1||matches[0].id!==j.tab)throw Error("Ambiguous target");
  const t=await chrome.tabs.get(j.tab),r=route(t.url);
  if(!r||r[0]!==j.agent||r[1]!==j.current||t.pendingUrl)throw Error("Target changed");
- const a=await chrome.scripting.executeScript({target:{tabId:j.tab},func:adapter,args:[args]});
+ let timer;
+ let a;
+ try{a=await Promise.race([chrome.scripting.executeScript({target:{tabId:j.tab},func:adapter,args:[args]}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Page operation timed out")),8000);})]);}finally{clearTimeout(timer); }
  if(a.length!==1||!a[0].result)throw Error("No result");
  return a[0].result;
 }
@@ -50,11 +52,11 @@ async function step(j){
  try{
   if(j.state==="QUEUED"){
    const r=await call("ext_claim",fields);
-   const result=await run(j,{agent:j.agent,op:"draft",body:r.prompt,expectedUrl:j.url});
+   const result=await run(j,{agent:j.agent,op:"draft",body:r.prompt,expectedUrl:j.url,expiresAt:r.expiresAt});
    await call("ext_draft",{...fields,result});
   }else if(j.state==="READY"){
    const r=await call("ext_begin_send",fields);
-   const result=await run(j,{agent:j.agent,op:"approve",body:r.prompt,expectedUrl:j.url,baseline:r.marker});
+   const result=await run(j,{agent:j.agent,op:"approve",body:r.prompt,expectedUrl:j.url,baseline:r.marker,expiresAt:r.expiresAt});
    await call("ext_sent",{...fields,result});
   }else if(j.state==="WAITING"){
    const result=await run(j,{agent:j.agent,op:"observe",body:j.prompt,baseline:j.marker,expectedUrl:j.current});
