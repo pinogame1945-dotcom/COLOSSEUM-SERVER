@@ -381,6 +381,68 @@ el("draft").onclick=()=>{
 };poll();
 </script></body></html>"""
 
+ROOM_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>COLOSSEUM</title>
+<style>
+:root{color-scheme:dark;--bg:#17191d;--panel:#22252b;--line:#393d45;--muted:#a8afb9;--text:#f0f2f5;--accent:#375c80;font:16px system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);height:100dvh;overflow:hidden}button,input,select,textarea{font:inherit;color:inherit}button,a,select{touch-action:manipulation}button{border:0;background:var(--panel);border-radius:12px;padding:10px 14px;cursor:pointer}button:disabled{opacity:.4;cursor:default}a{color:#b3c9e5;text-decoration:none}button.primary{background:var(--accent)}button.icon{background:none;min-width:44px;font-size:22px;padding:8px}.muted{color:var(--muted);font-size:12px}#app{height:100%;display:flex;flex-direction:column;min-width:0}header{height:58px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:4px 10px;flex:none}#headtitle{flex:1;min-width:0;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#members{display:flex;gap:6px;flex-wrap:wrap;padding:8px 14px;flex:none;align-items:center}.chip{font-size:12px;background:var(--panel);border-radius:14px;padding:5px 9px}.chip.ready:before{content:"● ";color:#8ac2a0}.chip.wait:before{content:"○ ";color:var(--muted)}#connect{font-size:12px;padding:6px 9px}#history{overflow:auto;flex:1;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}#messages{max-width:760px;margin:0 auto;padding:10px 16px 22px}.batch{margin:14px 0 22px}.user{margin-left:auto;max-width:88%;background:#303640;border-radius:19px 19px 5px 19px;padding:12px 15px;white-space:pre-wrap;overflow-wrap:anywhere}.who{font-size:12px;font-weight:650;color:#c1c9d5;margin:12px 0 6px}.answer{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:0 5px 8px}.jobstatus{font-size:12px;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}.stop{font-size:12px;margin-top:5px;padding:6px 10px}#empty{text-align:center;color:var(--muted);padding:70px 18px}footer{flex:none;border-top:1px solid var(--line);background:var(--bg);padding:9px 12px max(9px,env(safe-area-inset-bottom));}#compose{max-width:760px;margin:auto}#composebar{display:flex;align-items:center;gap:8px}select{background:var(--panel);border:1px solid var(--line);padding:7px;border-radius:9px;max-width:55%}textarea{display:block;min-height:48px;max-height:144px;resize:none;width:100%;border:0;background:transparent;outline:none;padding:11px 4px;line-height:1.4}.inputbox{border:1px solid var(--line);background:var(--panel);border-radius:20px;padding:5px 9px;display:flex;align-items:flex-end;gap:8px;margin-top:7px}#send{border-radius:50%;height:40px;width:40px;padding:0;flex:none;font-size:22px}#notice{min-height:18px;color:#e1bda5;font-size:12px;overflow-wrap:anywhere;margin-top:4px}#shade{position:fixed;inset:0;background:#0008;z-index:8}#sidebar{position:fixed;inset:0 auto 0 0;width:min(84vw,320px);background:#1d2025;border-right:1px solid var(--line);z-index:9;padding:12px;display:flex;flex-direction:column;gap:10px}#rooms{overflow:auto;flex:1}.room{display:block;text-align:left;width:100%;background:none;margin:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.room.active{background:#343b45}#settings{border-top:1px solid var(--line);padding:10px;font-size:13px;display:grid;gap:12px}#modal{position:fixed;inset:0;background:#0009;z-index:12;display:grid;place-items:center;padding:16px}.dialog{width:min(100%,420px);background:#22252b;border:1px solid var(--line);border-radius:18px;padding:20px}.dialog input[type=text]{width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}.participant{display:flex;gap:12px;align-items:center;padding:12px 0}.participant input{width:20px;height:20px;accent-color:#6491b7}.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}#older{display:block;margin:4px auto;color:var(--muted);font-size:13px}[hidden]{display:none!important}
+@media(min-width:900px){#sidebar{width:290px}body.wide #app{margin-left:290px}body.wide #shade{display:none}}
+</style>
+<body><div id="app">
+<header><button class="icon" id="menu" aria-label="チャット一覧">☰</button><div id="headtitle">COLOSSEUM</div><button class="icon" id="plus" aria-label="新しいチャット">＋</button></header>
+<div id="members" hidden></div>
+<main id="history"><div id="messages"><div id="empty">新しいチャットを作成してください。</div></div></main>
+<footer id="footer" hidden><div id="compose"><div id="composebar"><select id="target" aria-label="送信先"></select><span class="muted" id="sendhint"></span></div><div class="inputbox"><textarea id="text" rows="1" maxlength="16000" placeholder="メッセージを入力"></textarea><button class="primary" id="send" aria-label="投稿">↑</button></div><div id="notice" role="status"></div></div></footer>
+</div><div id="shade" hidden></div><aside id="sidebar" hidden><button class="primary" id="new">＋ 新しいチャット</button><div class="muted">チャット履歴</div><div id="rooms"></div><div id="settings"><span class="muted">設定・管理</span><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a><a href="/live-legacy">旧画面・以前の履歴</a><span class="muted">v0.6.0 / COLOSSEUM</span></div></aside>
+<div id="modal" hidden><div class="dialog" role="dialog" aria-modal="true"><h3>新しいチャット</h3><input id="title" type="text" maxlength="100" placeholder="チャット名（省略可）"><p class="muted">参加AIを選択</p><label class="participant"><input type="checkbox" value="ChatGPT" checked>ChatGPT</label><label class="participant"><input type="checkbox" value="モガドール" checked>モガドール</label><label class="participant"><input type="checkbox" value="Claude">Claude</label><div class="muted">Claudeは接続・動作確認が必要です。</div><div id="createerror" class="muted" role="status"></div><div class="actions"><button id="cancel">キャンセル</button><button class="primary" id="create">開始</button></div></div></div>
+<script nonce="__NONCE__">
+"use strict";
+const csrf="__CSRF__",el=id=>document.getElementById(id),rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
+let room=null,state=null,busy=false,polling=false,revision=0,older=[],cursor=null,renderKey="",listKey="",memberKey="";
+const drafts=new Map(),pending=new Map();
+const statuses={QUEUED:"送信待ち",DRAFTING:"入力中",READY:"入力確認済み",SENDING:"投稿中",WAITING:"回答待ち",COMPLETE:"回答完了",UNCERTAIN:"結果未確認・再送なし",STOPPED:"追跡停止",DRAFT:"未送信"};
+const notice=t=>el("notice").textContent=t;
+function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
+async function api(d){const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(d),cache:"no-store"});const s=await r.json();if(!r.ok||!s.ok){const e=Error(s.error||"HTTP "+r.status);e.definite=r.status<500;throw e;}return s;}
+function menu(show){el("sidebar").hidden=!show;el("shade").hidden=!show;document.body.classList.toggle("wide",show);}
+function openModal(){el("modal").hidden=false;el("createerror").textContent="";}
+function renderList(s){const k=JSON.stringify([room,s.rooms]);if(k===listKey)return;listKey=k;const f=document.createDocumentFragment();for(const r of s.rooms){const b=node("button",r.title,"room"+(room===r.id?" active":""));b.onclick=()=>selectRoom(r.id);f.append(b);}if(!s.rooms.length)f.append(node("div","履歴はまだありません","muted"));el("rooms").replaceChildren(f);}
+function targetList(){if(!state?.room)return [];const v=el("target").value;return v==="ALL"?state.room.members.map(m=>m.agent):[v];}
+function composerState(){const t=targetList(),m=state?.room?.members||[];const ready=t.length&&t.every(a=>m.some(x=>x.agent===a&&x.ready));el("send").disabled=busy||!ready;el("sendhint").textContent=ready?"": "会話画面の接続待ち";}
+function render(s,forceBottom=false){
+ state=s;renderList(s);if(!s.room){el("headtitle").textContent="COLOSSEUM";el("members").hidden=true;el("footer").hidden=true;return;}
+ el("headtitle").textContent=s.room.title;el("members").hidden=false;el("footer").hidden=false;
+ const mk=JSON.stringify(s.room.members);
+ if(mk!==memberKey){memberKey=mk;const f=document.createDocumentFragment();for(const m of s.room.members){const chip=node("span",m.agent,"chip "+(m.ready?"ready":"wait"));chip.title=m.detail|| (m.ready?"接続":"未接続");f.append(chip);}
+ if(s.room.members.some(m=>!m.ready)){const b=node("button","接続・復旧");b.id="connect";b.onclick=connectRoom;f.append(b);const msg=s.room.members.filter(m=>!m.ready&&m.detail).map(m=>m.agent+"："+m.detail).join(" / ");if(msg)f.append(node("span",msg,"muted"));}
+ el("members").replaceChildren(f);const old=el("target").value,opts=[];if(s.room.members.length>1)opts.push(new Option("全員","ALL"));for(const m of s.room.members)opts.push(new Option(m.agent,m.agent));el("target").replaceChildren(...opts);if(opts.some(x=>x.value===old))el("target").value=old;}
+ composerState();
+ const k=JSON.stringify([s.history,older,cursor]);if(k===renderKey&&!forceBottom)return;renderKey=k;
+ const sc=el("history"),bottom=sc.scrollHeight-sc.scrollTop-sc.clientHeight<90;
+ const f=document.createDocumentFragment();
+ if(cursor!==null){const b=node("button","以前のメッセージを表示");b.id="older";b.onclick=loadOlder;f.append(b);}
+ const batches=[...older,...s.history];const seen=new Set();
+ for(const b of batches){if(seen.has(b.id))continue;seen.add(b.id);const box=node("section",undefined,"batch");box.append(node("div",b.prompt,"user"),node("div","宛先："+b.targets.join("、"),"muted"));
+ for(const j of b.jobs){box.append(node("div",j.agent,"who"));
+ if(j.state==="COMPLETE")box.append(node("div",j.reply||"","answer"));
+ else{box.append(node("div",(statuses[j.state]||j.state)+(j.detail?" / "+j.detail:""),"jobstatus"));if(!["STOPPED"].includes(j.state)){const stop=node("button","追跡停止","stop");stop.onclick=()=>stopJob(j.id);box.append(stop);}}
+ }f.append(box);}
+ if(!batches.length)f.append(node("div","ここから会話を始めよう。","muted"));
+ el("messages").replaceChildren(f);if(bottom||forceBottom)sc.scrollTop=sc.scrollHeight;
+}
+function changeRoom(i){if(room)drafts.set(room,el("text").value);room=i;revision++;older=[];cursor=null;renderKey="";memberKey="";listKey="";el("text").value=drafts.get(i)||"";el("notice").textContent="";location.hash=i||"";menu(false);}
+async function selectRoom(i){if(busy)return;busy=true;changeRoom(i);try{let s=await api({op:"room_read",room:i});cursor=s.older;render(s,true);if(s.active_room!==i){try{s=await api({op:"room_open",room:i});render(s,true);}catch(e){notice(e.message);}}}catch(e){notice(e.message);}finally{busy=false;composerState();}}
+async function connectRoom(){if(!room||busy)return;busy=true;try{const s=await api({op:"room_open",room});render(s);notice("");}catch(e){notice(e.message);}finally{busy=false;composerState();}}
+async function createRoom(){if(busy)return;const agents=[...el("modal").querySelectorAll("input[type=checkbox]:checked")].map(x=>x.value);if(!agents.length){el("createerror").textContent="参加AIを選択してください。";return;}busy=true;el("create").disabled=true;try{const i=rid(),s=await api({op:"room_create",room:i,agents,title:el("title").value});changeRoom(i);el("modal").hidden=true;el("title").value="";cursor=s.older;render(s,true);notice(s.notice||"");}catch(e){el("createerror").textContent=e.message;}finally{busy=false;el("create").disabled=false;composerState();}}
+async function send(){if(!room||busy)return;const text=el("text").value,targets=targetList();if(!text.trim())return;let d=pending.get(room);if(!d||d.text!==text||JSON.stringify(d.targets)!==JSON.stringify(targets)){d={op:"room_submit",room,id:rid(),text,targets};pending.set(room,d);}busy=true;composerState();try{const s=await api(d);pending.delete(room);if(el("text").value===text)el("text").value="";drafts.set(room,el("text").value);render(s,true);notice("");}catch(e){if(e.definite)pending.delete(room);notice(e.message);}finally{busy=false;composerState();}}
+async function stopJob(id){if(busy)return;busy=true;try{render(await api({op:"room_stop",room,id}));notice("追跡を停止しました。投稿済みの発言は取り消しません。");}catch(e){notice(e.message);}finally{busy=false;composerState();}}
+async function loadOlder(){if(busy||cursor===null)return;busy=true;try{const sc=el("history"),oldHeight=sc.scrollHeight,oldTop=sc.scrollTop;const s=await api({op:"room_read",room,before:cursor});older=[...s.history,...older];cursor=s.older;render(state);sc.scrollTop=oldTop+sc.scrollHeight-oldHeight;}catch(e){notice(e.message);}finally{busy=false;composerState();}}
+async function poll(){if(!busy&&!polling){polling=true;const v=revision;try{const s=await api(room?{op:"room_read",room}:{op:"room_list"});if(v===revision&&!busy){if(room&&!older.length)cursor=s.older;render(s);}}catch(e){if(!busy&&v===revision)notice(e.message);}finally{polling=false;}}setTimeout(poll,2500);}
+el("menu").onclick=()=>menu(el("sidebar").hidden);el("shade").onclick=()=>menu(false);el("new").onclick=el("plus").onclick=openModal;el("cancel").onclick=()=>{if(!busy)el("modal").hidden=true;};el("create").onclick=createRoom;el("target").onchange=composerState;el("send").onclick=send;
+el("text").oninput=()=>{const t=el("text");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,144)+"px";};
+(async()=>{const i=location.hash.slice(1);if(/^[a-f0-9]{32}$/.test(i)){try{changeRoom(i);const s=await api({op:"room_read",room:i});cursor=s.older;render(s,true);}catch(e){changeRoom(null);}}if(!room){try{render(await api({op:"room_list"}));menu(true);}catch(e){el("messages").textContent=e.message;}}poll();})();
+</script></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -408,10 +470,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path=="/" and not u.query:
             n=secrets.token_hex(16)
             self.send(200,PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF),"text/html; charset=utf-8",nonce=n)
-        elif u.path=="/live" and not u.query:
+        elif u.path in ("/live","/live-legacy") and not u.query:
             n=secrets.token_hex(16)
             desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
-            page=LIVE_PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
+            page=(ROOM_PAGE if u.path=="/live" else LIVE_PAGE).replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
             self.send(200,page,"text/html; charset=utf-8",nonce=n)
         elif u.path=="/api/live" and not u.query:
             try: self.send(200,live_request({"op":"state"}))
@@ -451,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
             if self.path=="/api/live":
-                if data.get("op") not in ("submit","draft","approve","stop","new_chat"): raise ValueError()
+                if data.get("op") not in ("submit","draft","approve","stop","new_chat","room_list","room_read","room_create","room_open","room_submit","room_stop"): raise ValueError()
                 try: result=live_request(data)
                 except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable; check state before retry"});return
                 self.send(200 if result.get("ok") else 409,result)
