@@ -152,7 +152,7 @@ class Bridge:
                 if len(matches)==1 and matches[0]["tab"]==n["tab"] and (matches[0]["url"]==n.get("target") if n.get("target") else home(matches[0]["url"])):
                     if not n.get("room"):
                         with self.db:self.select_conversation(a,matches[0]["url"],n["id"])
-                    n.update(state="COMPLETE",detail="新規会話画面を確認")
+                    n.update(state="COMPLETE",detail="会話画面を確認")
         return actions
     def row(self,i):
         r=self.db.execute("SELECT * FROM jobs WHERE id=?",(i,)).fetchone()
@@ -195,6 +195,7 @@ class Bridge:
             if a not in AGENTS or not route(a,u) or type(tab)!=int or tab<0 or tab in ids:raise ValueError("Invalid tab")
             ids.add(tab);tabs[a].append(dict(tab=tab,url=u))
         if self.epoch!=epoch:
+            self.active_room=None
             for j in self.active():
                 self.update(j["id"],state="UNCERTAIN",detail="extension connection changed; no automatic resend")
             self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='extension connection changed before approval' WHERE state='DRAFT'")
@@ -283,6 +284,7 @@ class Bridge:
             if self.db.execute("SELECT 1 FROM jobs WHERE agent=? AND state IN ('DRAFT','QUEUED','DRAFTING','READY','WAITING','SENDING','UNCERTAIN')",(a,)).fetchone():raise ValueError("Resolve existing job first")
             if self.epoch is None or time.monotonic()-self.seen>=15 or len(self.tabs[a])!=1:raise ValueError("Open exactly one supported conversation tab for this AI")
             t=self.tabs[a][0]
+            if self.db.execute("SELECT 1 FROM room_members WHERE agent=? AND url=?",(a,t["url"])).fetchone():raise ValueError("Use the saved room to post")
             with self.db:
                 now=time.time()
                 direct=op=="submit"
@@ -621,8 +623,71 @@ def test():
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
+    room_test()
     print("Extension automated relay offline regression PASS")
 
+
+def room_test():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        db=Path(tmp)/"rooms.db";b=Bridge(db)
+        epoch="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        urls={"ChatGPT":"https://chatgpt.com/c/old","モガドール":"https://muse.ai/thread/old"}
+        tabs={"ChatGPT":1,"モガドール":2}
+        def scan():
+            return b.command(dict(op="ext_scan",epoch=epoch,tabs=[dict(agent=a,url=u,tab=tabs[a]) for a,u in urls.items()]),True)
+        def reject(fn):
+            try:fn()
+            except ValueError:return
+            raise AssertionError("invalid room operation accepted")
+        def nav():
+            for n in scan()["navigation"]:
+                a=n["agent"];q=dict(epoch=epoch,id=n["id"],agent=a)
+                grant=b.command(dict(op="ext_open_claim",**q),True)
+                assert grant["url"]==n["url"]
+                urls[a]=grant["url"]
+                b.command(dict(op="ext_open_done",success=True,tab=tabs[a],**q),True)
+            scan()
+        scan();one="a"*32;two="b"*32;batch="c"*32
+        r=b.command(dict(op="room_create",room=one,agents=list(urls),title=""))
+        assert len(r["room"]["members"])==2 and not any(m["ready"] for m in r["room"]["members"])
+        nav()
+        assert all(m["ready"] for m in b.room_state(one)["room"]["members"])
+        req=dict(op="room_submit",room=one,id=batch,text="hello",targets=list(urls))
+        b.command(req);b.command(req)
+        assert len(b.active())==2 and len(b.room_state(one)["history"])==1
+        reject(lambda:b.command(dict(req,targets=["Claude"])))
+        reject(lambda:b.command(dict(req,text="other")))
+        for a in urls:
+            j=next(j for j in b.active() if j["agent"]==a);i=j["id"]
+            def ext(op,**kw):
+                return b.command(dict(op=op,epoch=epoch,id=i,agent=a,url=urls[a],tab=tabs[a],**kw),True)
+            ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=urls[a],marker=""))
+            ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
+            urls[a]="https://chatgpt.com/c/first" if a=="ChatGPT" else "https://muse.ai/thread/first"
+            scan()
+            reply=dict(status="ok",url=urls[a],marker="post-"+a,matched=True,replyId="reply-"+a,reply="answer",complete=True,busy=False)
+            ext("ext_observe",result=reply)
+            b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
+            ext("ext_observe",result=reply)
+            assert b.row(i)["state"]=="COMPLETE"
+        saved=dict(urls)
+        assert b.members(one)==saved
+        assert b.room_state(one)["room"]["title"]=="hello"
+        b.command(dict(op="room_create",room=two,agents=["ChatGPT"],title="Second"))
+        nav()
+        assert urls["ChatGPT"]==NEW_URL["ChatGPT"]
+        assert b.room_state(two)["history"]==[]
+        reject(lambda:b.command(dict(req,id="d"*32)))
+        reject(lambda:b.command(dict(op="room_stop",room=two,id=i)))
+        b.command(dict(op="room_open",room=one));nav()
+        assert urls==saved and all(m["ready"] for m in b.room_state(one)["room"]["members"])
+        assert len(b.room_state(one)["history"][0]["jobs"])==2
+        b.db.close();b=Bridge(db)
+        assert b.members(one)==saved and len(b.room_state(one)["history"])==1
+        assert b.active_room is None
+        b.db.close()
+    print("Room isolation, history, multi-target and restore offline regression PASS")
 
 if __name__=="__main__":
     if sys.argv[1:]==["--server"]:server()
