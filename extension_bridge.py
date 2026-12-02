@@ -115,12 +115,12 @@ class Bridge:
         if op=="ext_claim":
             if j["state"]!="QUEUED" or u!=j["url"]:raise ValueError("Not queued")
             self.update(i,state="DRAFTING",detail="入力中")
-            return {"ok":True,"prompt":j["prompt"]}
+            return {"ok":True,"prompt":j["prompt"],"expiresAt":int(min(j["deadline"],time.time()+5)*1000)}
         if op=="ext_begin_send":
             if j["state"]!="READY" or u!=j["url"]:raise ValueError("Not ready")
             # Persist intent before the only permitted click.
             self.update(i,state="SENDING",detail="投稿処理中。自動再送なし")
-            return {"ok":True,"prompt":j["prompt"],"marker":j["marker"]}
+            return {"ok":True,"prompt":j["prompt"],"marker":j["marker"],"expiresAt":int(min(j["deadline"],time.time()+5)*1000)}
         r=d.get("result")
         if not isinstance(r,dict):raise ValueError("Invalid result")
         if op=="ext_draft":
