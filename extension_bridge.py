@@ -233,7 +233,7 @@ class Bridge:
             status=r.get("status")
             if status=="route_not_supported" or (status=="thread_changed" and home(j["url"]) and not j["marker"] and not j["post"]):
                 return self.observation_gap(j,status)
-            if status in ("origin","artifact_not_supported","response_ambiguous","thread_changed","access_check"):
+            if status in ("origin","artifact_not_supported","response_ambiguous","thread_changed","access_check","delivery_unconfirmed"):
                 self.update(i,state="UNCERTAIN",detail=status)
                 self.observe_gap_since.pop(i,None)
                 self.candidates.pop(i,None)
@@ -245,7 +245,15 @@ class Bridge:
             marker=r.get("marker");reply=r.get("reply");rid=r.get("replyId")
             if not isinstance(marker,str) or not marker or marker==j["marker"]:
                 self.candidates.pop(i,None);return {"ok":True}
-            if len(marker)>512 or r.get("matched") is not True or (j["post"] and j["post"]!=marker):
+            replacement=False
+            if j["post"] and j["post"]!=marker and a=="モガドール" and j["url"]==u:
+                ev=r.get("museEvidence")
+                if isinstance(ev,dict):
+                    ids=ev.get("ids")
+                    if isinstance(ids,list) and 0<len(ids)<=256 and all(isinstance(v,str) and v for v in ids):
+                        anchor=(len(ids)==1 if not j["marker"] else ids.count(j["marker"])==1 and ev.get("prior")==j["marker"])
+                        replacement=bool(anchor and ev.get("adjacent") is True and ev.get("unique") is True and ids[-1]==marker and ids.count(marker)==1 and j["post"] not in ids and r.get("matched") is True and r.get("complete") is True and r.get("busy") is False)
+            if len(marker)>512 or r.get("matched") is not True or (j["post"] and j["post"]!=marker and not replacement):
                 self.update(i,state="UNCERTAIN",detail="unexpected post");return {"ok":True}
             if j["url"]!=u and not (home(j["url"]) and not home(u) and not j["marker"] and not j["post"]):
                 self.update(i,state="UNCERTAIN",detail="thread changed");return {"ok":True}
@@ -254,7 +262,7 @@ class Bridge:
                 self.candidates.pop(i,None)
                 self.update(i,detail="初回投稿確認中。固有URL確定待ち")
                 return {"ok":True}
-            self.update(i,url=u,post=marker,detail="投稿確認済み。回答待ち")
+            if not replacement:self.update(i,url=u,post=marker,detail="投稿確認済み。回答待ち")
             if r.get("complete") is not True or r.get("busy") is not False or not isinstance(rid,str) or not rid or len(rid)>512 or rid==marker or not isinstance(reply,str) or not reply:
                 self.candidates.pop(i,None);return {"ok":True}
             if len(reply)>64000:
@@ -264,7 +272,7 @@ class Bridge:
             if not old or old[0]!=candidate:
                 self.candidates[i]=(candidate,time.monotonic());return {"ok":True}
             if time.monotonic()-old[1]<1:return {"ok":True}
-            self.update(i,state="COMPLETE",reply_id=rid,reply=reply,detail="投稿・回答照合完了")
+            self.update(i,state="COMPLETE",post=marker,reply_id=rid,reply=reply,detail="投稿・回答照合完了")
             self.db.execute("UPDATE conversation_catalog SET url=? WHERE id=(SELECT conversation FROM conversation_jobs WHERE id=?)",(u,i))
             self.db.commit()
             self.candidates.pop(i,None);return {"ok":True}
