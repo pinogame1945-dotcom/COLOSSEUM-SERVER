@@ -35,21 +35,36 @@ function route(raw){
  }catch(e){}
  return null;
 }
-async function run(j,args){
+async function checkedTab(j){
  const all=await chrome.tabs.query({});
  const matches=all.filter(t=>!t.incognito&&route(t.url)?.[0]===j.agent);
  if(matches.length!==1||matches[0].id!==j.tab)throw Error("Ambiguous target");
  const t=await chrome.tabs.get(j.tab),r=route(t.url);
  if(!r||r[0]!==j.agent||r[1]!==j.current||t.pendingUrl)throw Error("Target changed");
+ return t;
+}
+async function selectTarget(j){
+ const t=await checkedTab(j);
+ if(!t.active){await chrome.tabs.update(t.id,{active:true});}
+ const current=await checkedTab(j);
+ if(!current.active)throw Error("tab_not_active");
+ // Allow the real tab visibility event and layout to settle before requesting a write grant.
+ if(!t.active)await new Promise(resolve=>setTimeout(resolve,350));
+ await checkedTab(j);
+}
+async function run(j,args){
+ const t=await checkedTab(j);
+ if(!t.active)throw Error("tab_not_active");
  let timer;
  let a;
  try{a=await Promise.race([chrome.scripting.executeScript({target:{tabId:j.tab},func:adapter,args:[args]}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Page operation timed out")),8000);})]);}finally{clearTimeout(timer); }
- if(a.length!==1||!a[0].result)throw Error("No result");
- return a[0].result;
+ if(a.length!==1||!a[0].result)throw Error("no_page_result");
+ return {...a[0].result,tabActive:t.active};
 }
 async function step(j){
  const fields={id:j.id,agent:j.agent,url:j.current,tab:j.tab};
  try{
+  if(["QUEUED","READY","WAITING"].includes(j.state))await selectTarget(j);
   if(j.state==="QUEUED"){
    const r=await call("ext_claim",fields);
    const result=await run(j,{agent:j.agent,op:"draft",body:r.prompt,expectedUrl:j.url,expiresAt:r.expiresAt});
@@ -65,7 +80,8 @@ async function step(j){
    await call("ext_fail",fields);
   }
  }catch(e){
-  if(port)try{await call("ext_fail",fields);}catch(e){}
+  const reason=["tab_not_active","no_page_result","Target changed","Ambiguous target","Page operation timed out"].includes(e?.message)?e.message:"browser_operation_failed";
+  if(port)try{await call("ext_fail",{...fields,reason});}catch(e){}
  }
 }
 async function openConversation(n){
