@@ -3,7 +3,7 @@
 import json, os, re, socket, socketserver, sqlite3, time
 from pathlib import Path
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
 SOCK="/run/colosseum-bridge/live.sock"
 MAX=900000
@@ -152,6 +152,18 @@ class Handler(socketserver.StreamRequestHandler):
         try:self.wfile.write(json.dumps(r,ensure_ascii=False).encode()+b"\n")
         except OSError:pass
 
+def wait_context(ctx):
+    """Pump Playwright events without depending on any individual renderer."""
+    try:
+        ctx.wait_for_event("close",timeout=50)
+    except PlaywrightTimeoutError:
+        return True
+    return False
+
+def watch_page(page):
+    # Do not log URLs, conversation contents or authentication data.
+    page.on("crash",lambda *_: print("DESKTOP: individual page crashed; no automatic reload",flush=True))
+
 def main():
     path=Path(SOCK)
     if path.exists():
@@ -175,13 +187,16 @@ def main():
                 os.chmod(SOCK,0o660)
                 server.timeout=.5
                 server.relay=Relay(ctx)
+                for page in ctx.pages:
+                    watch_page(page)
+                ctx.on("page",watch_page)
                 last=0
-                while ctx.pages:
+                while True:
                     server.handle_request()
                     if time.monotonic()-last>=2:
                         server.relay.observe();last=time.monotonic()
-                    if ctx.pages:
-                        ctx.pages[0].wait_for_timeout(50)
+                    if not wait_context(ctx):
+                        raise RuntimeError("Browser context closed")
         finally:
             ctx.close()
             path.unlink(missing_ok=True)
