@@ -68,6 +68,33 @@ async function step(j){
   if(port)try{await call("ext_fail",fields);}catch(e){}
  }
 }
+async function openConversation(n){
+ const fields={id:n.id,agent:n.agent};
+ let tab=null;
+ try{
+  const grant=await call("ext_open_claim",fields);
+  const targets={"ChatGPT":["chatgpt.com","www.chatgpt.com"],"モガドール":["muse.ai"],"Claude":["claude.ai"]};
+  const starts={"ChatGPT":"https://chatgpt.com/","モガドール":"https://muse.ai/thread/new","Claude":"https://claude.ai/new"};
+  if(grant.url!==starts[n.agent])throw Error("Unexpected navigation URL");
+  const all=await chrome.tabs.query({});
+  const related=all.filter(t=>{
+   try{return !t.incognito&&targets[n.agent].includes(new URL(t.pendingUrl||t.url).hostname);}catch(e){return false;}
+  });
+  // Never replace an authentication, challenge or otherwise unsupported page.
+  if(grant.tab===null){
+   if(related.length)throw Error("Existing provider tab is not ready");
+   tab=await chrome.tabs.create({url:grant.url,active:false});
+  }else{
+   if(related.length!==1||related[0].id!==grant.tab)throw Error("Target tab changed");
+   const t=related[0],r=route(t.url);
+   if(!r||r[0]!==n.agent||r[1]!==grant.previous||t.pendingUrl)throw Error("Target changed before navigation");
+   tab=await chrome.tabs.update(t.id,{url:grant.url});
+  }
+  await call("ext_open_done",{...fields,success:true,tab:tab.id});
+ }catch(e){
+  if(port)try{await call("ext_open_done",{...fields,success:false});}catch(_){}
+ }
+}
 async function tick(){
  if(running)return;running=true;
  try{
@@ -77,6 +104,7 @@ async function tick(){
    return r&&!t.pendingUrl&&!t.incognito&&Number.isInteger(t.id)?[{agent:r[0],url:r[1],tab:t.id}]:[];
   });
   const r=await call("ext_scan",{tabs});
+  for(const n of (r.navigation||[]))await openConversation(n);
   for(const j of r.jobs)await step(j);
   chrome.action.setBadgeText({text:"ON"});
  }catch(e){disconnect();chrome.action.setBadgeText({text:"OFF"});}
