@@ -103,6 +103,7 @@ def stage(sha):
     compile(data, "manager.py", "exec")  # syntax only, never exec
     path = STATE/"releases"/sha
     path.mkdir(mode=0o755, exist_ok=True)
+    path.chmod(0o755)  # manager runs as a different UID; service umask is 077
     atomic(path/"manager.py", data, 0o644)
 
 def recover():
