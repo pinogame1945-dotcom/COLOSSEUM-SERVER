@@ -218,3 +218,71 @@ jobs:
               server.shutdown()
               server.server_close()
           PY
+      - name: Test remote browser input boundaries and gateway
+        run: |
+          bash -n upgrade-engine-v02.sh
+          python3 - <<'PY'
+          import sys, types, threading, urllib.request, urllib.error, json
+          from unittest.mock import MagicMock, patch
+          pw=types.ModuleType("playwright")
+          pw.sync_api=types.ModuleType("playwright.sync_api")
+          pw.sync_api.sync_playwright=MagicMock()
+          sys.modules["playwright"]=pw
+          sys.modules["playwright.sync_api"]=pw.sync_api
+          import browser_engine as e, engine_gateway as g
+          engine=e.Engine(None)
+          p=MagicMock()
+          p.screenshot.return_value=b"png"
+          engine.slots[1].update(state="RUNNING",page=p)
+          _,frame=engine.frame(1)
+          def rejected(data):
+              try: engine.input(1,data)
+              except ValueError: return
+              raise AssertionError("Invalid input accepted")
+          rejected(dict(kind="tap",x=720,y=0,frame=frame))
+          rejected(dict(kind="key",key="Control+L",frame=frame))
+          rejected(dict(kind="text",text="x"*501,frame=frame))
+          engine.input(1,dict(kind="tap",x=30,y=40,frame=frame))
+          p.mouse.click.assert_called_once_with(30,40)
+          rejected(dict(kind="tap",x=30,y=40,frame=frame))
+          _,frame=engine.frame(1)
+          engine.input(1,dict(kind="text",text="日本語",frame=frame))
+          p.keyboard.insert_text.assert_called_once_with("日本語")
+          _,frame=engine.frame(1)
+          engine.input(1,dict(kind="resize",width=390,height=844,frame=frame))
+          p.set_viewport_size.assert_called_once_with({"width":390,"height":844})
+          server=g.ThreadingHTTPServer(("127.0.0.1",0),g.Handler)
+          g.HOST="127.0.0.1:"+str(server.server_port)
+          g.AUTH="Basic test"
+          base="http://"+g.HOST
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          def request(path,auth=True,origin=None,csrf=None,body=None):
+              headers={"Authorization":g.AUTH} if auth else {}
+              if body is not None:
+                  headers.update({"Origin":origin or "null","X-CSRF-Token":csrf or "", "Content-Type":"application/json"})
+              req=urllib.request.Request(base+path,data=body,headers=headers)
+              try:
+                  with urllib.request.urlopen(req,timeout=5) as r:
+                      return r.status,r.read(),r.headers
+              except urllib.error.HTTPError as ex:
+                  return ex.code,ex.read(),ex.headers
+          try:
+              assert request("/remote/1",False)[0]==401
+              code,page,headers=request("/remote/1")
+              assert code==200 and b"REMOTE BROWSER" in page
+              assert "nonce-" in headers["Content-Security-Policy"]
+              assert request("/remote/9")[0]==404
+              with patch.object(g,"call",return_value=(200,b"png","frame123")) as backend:
+                  code,body,headers=request("/frame/1")
+                  assert code==200 and headers["X-Frame-Token"]=="frame123"
+                  backend.assert_called_once_with("GET","/frame/1",frame=True)
+              data=json.dumps({"kind":"tap","x":1,"y":2,"frame":"frame123"}).encode()
+              with patch.object(g,"call",return_value=(200,b"{}")) as backend:
+                  assert request("/input/1",origin="null",csrf=g.CSRF,body=data)[0]==403
+                  assert request("/input/1",origin=base,csrf="wrong",body=data)[0]==403
+                  assert request("/input/1",origin=base,csrf=g.CSRF,body=data)[0]==200
+                  backend.assert_called_once_with("POST","/input/1",body=data)
+          finally:
+              server.shutdown()
+              server.server_close()
+          PY
