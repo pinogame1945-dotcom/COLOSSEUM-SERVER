@@ -321,20 +321,27 @@ def live_request(data):
 LIVE_PAGE=r"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM LIVE ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:760px;margin:auto;padding:12px}a{color:#9cbff9}h2{margin:8px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:100px;resize:vertical}button{margin:4px}button:disabled{opacity:.45}#draft{background:#285478}.job{padding:12px;background:#1b2534;border:1px solid #344052;border-radius:12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.prompt{background:#253e55;padding:10px;border-radius:8px}.reply{margin-top:10px}.detail,small,#status{color:#a7b4c8}#notice{position:sticky;bottom:0;background:#202b3b;padding:10px}button.approve{background:#285478}button.stop{background:#693e42}
-</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.5.2 / Chromium拡張機能・直接投稿</small>
+</style><body><h2>COLOSSEUM LIVE ARENA</h2><small>v0.5.3 / Chromium拡張機能・会話管理</small>
 <p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ブラウザ・ログイン管理</a>　<a href="/">模擬ARENA</a></p>
 <div id="status">接続中</div>
 <p><small>連携が許可されているサービスに限り使用してください。認証・利用制限の回避は行いません。</small></p>
 <label>送信先 <select id="agent"><option>ChatGPT</option><option>モガドール</option><option>Claude</option></select></label>
+<button id="newchat">新規会話</button><div id="conversation" class="detail"></div>
 <textarea id="text" maxlength="16000" placeholder="議題・発言を入力"></textarea><button id="draft">投稿</button>
 <div id="jobs"></div><div id="notice" role="status"></div>
 <script nonce="__NONCE__">
 const csrf="__CSRF__",el=id=>document.getElementById(id),notice=t=>el("notice").textContent=t;
 const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
-let busy=false,polling=false,pending=null,shown="";
+let busy=false,polling=false,pending=null,shown="",lastState=null;
 const states={DRAFTING:"入力中",DRAFT:"旧下書き・追跡停止してください",QUEUED:"処理待ち",READY:"入力確認済み",SENDING:"投稿処理中",WAITING:"回答待ち",COMPLETE:"回答完了",BLOCKED:"停止・要確認",UNCERTAIN:"結果不明・再送禁止",STOPPED:"追跡停止"};
+function conversationStatus(){
+ if(!lastState)return;
+ const a=el("agent").value,c=lastState.conversations?.[a],n=lastState.navigation?.[a];
+ el("conversation").textContent=(c?.confirmed?"固有会話URL保存済み":c?.registered?"新規会話・初回回答待ち":"会話未登録")+(c?.registered&&!c.current_matches?" / 現在のタブと不一致":"")+(n?" / "+n.detail:"");
+}
 function render(s){
  if(!s.ok)throw Error(s.error||"Bridge error");
+ lastState=s;conversationStatus();
  el("status").textContent=(s.online===false?"拡張機能 OFFLINE / ":"")+Object.entries(s.tabs).map(([a,n])=>a+" "+(n===1?"接続":n===0?"未接続":"複数タブ")).join(" / ");
  const key=JSON.stringify(s.jobs);if(key===shown)return;shown=key;
  const frag=document.createDocumentFragment();
@@ -357,14 +364,16 @@ async function poll(){
  setTimeout(poll,2500);
 }
 async function command(data){
- if(busy)return;busy=true;el("draft").disabled=true;
+ if(busy)return;busy=true;el("draft").disabled=true;el("newchat").disabled=true;
  try{const r=await fetch("/api/live",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(data)});
  const s=await r.json();if(!r.ok||!s.ok){if(r.status<500)pending=null;throw Error(s.error||"HTTP "+r.status);}
  if(data.op==="submit"){if(el("text").value===data.text)el("text").value="";pending=null;}
- render(s);notice(data.op==="submit"?"投稿受付済み":"受付成功");
+ render(s);notice(data.op==="submit"?"投稿受付済み":data.op==="new_chat"?"新規会話の開始を受付":"受付成功");
  }catch(e){notice("操作失敗 / "+e.message+"。同じ操作を再試行する前に状態を確認してください。");}
- finally{busy=false;el("draft").disabled=false;}
+ finally{busy=false;el("draft").disabled=false;el("newchat").disabled=false;}
 }
+el("agent").onchange=conversationStatus;
+el("newchat").onclick=()=>command({op:"new_chat",id:rid(),agent:el("agent").value});
 el("draft").onclick=()=>{
  const agent=el("agent").value,text=el("text").value;if(!text.trim()){notice("文章を入力してください");return;}
  if(!pending||pending.agent!==agent||pending.text!==text)pending={op:"submit",id:rid(),agent,text};
@@ -442,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
             if self.path=="/api/live":
-                if data.get("op") not in ("submit","draft","approve","stop"): raise ValueError()
+                if data.get("op") not in ("submit","draft","approve","stop","new_chat"): raise ValueError()
                 try: result=live_request(data)
                 except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable; check state before retry"});return
                 self.send(200 if result.get("ok") else 409,result)
