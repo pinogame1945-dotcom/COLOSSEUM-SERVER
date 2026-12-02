@@ -30,7 +30,9 @@ StateDirectoryMode=0755
 Environment=HOME=/var/lib/colosseum-browser-lab
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/colosseum-browser-lab/browsers
 ExecStart=/opt/colosseum-browser-lab/venv/bin/python -B /opt/colosseum-browser-lab/browser_lab.py
+ExecStopPost=/opt/colosseum-browser-lab/venv/bin/python -B /opt/colosseum-browser-lab/browser_lab.py --finalize
 TimeoutStartSec=300
+LimitCORE=0
 PrivateNetwork=yes
 PrivateTmp=yes
 PrivateDevices=yes
