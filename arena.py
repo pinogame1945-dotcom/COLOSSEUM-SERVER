@@ -23,7 +23,7 @@ AUTH=""
 CSRF=secrets.token_hex(32)
 PORT=8768
 AGENTS=("MOCK A","MOCK B","MOCK C")
-VERSION="0.2.0"
+VERSION="0.3.0"
 WAKE=threading.Event()
 
 def stamp():
@@ -184,7 +184,7 @@ def worker():
 PAGE = """<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>COLOSSEUM ARENA</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{margin:0 auto;max-width:720px;padding:12px}h2{margin:8px 0}a{color:#9cbff9}#chat{height:48vh;overflow:auto;border:1px solid #344052;border-radius:12px;padding:8px;background:#151c27}.msg{padding:10px;margin:8px 0;border-radius:10px;background:#202b3b;white-space:pre-wrap;overflow-wrap:anywhere}.you{background:#253e55}.system{background:#382f31}.who{font-size:12px;color:#a7b4c8;margin-bottom:6px}textarea{width:100%;box-sizing:border-box;min-height:74px;resize:vertical}button,select,textarea{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px}button{margin:4px}#send{background:#285478}#stop{background:#693e42}#state,#notice{font-size:13px;color:#a7b4c8;min-height:20px}.controls{display:flex;flex-wrap:wrap;align-items:center}
-</style><body><h2>COLOSSEUM ARENA</h2><p>v0.2.0 / SIMULATION — 模擬AI</p><p><a href="/manual">ChatGPT / 手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
+</style><body><h2>COLOSSEUM ARENA</h2><p>v0.3.0 / SIMULATION — 模擬AI</p><p><a href="/manual">ChatGPT / 手動連携</a></p><div id="state">接続中</div><div id="chat" role="log"></div>
 <textarea id="text" maxlength="4000" placeholder="議題・メッセージを入力"></textarea>
 <div class="controls"><label>自動応答数 <select id="turns"><option>1</option><option selected>3</option><option>6</option></select></label><button id="send">送信</button><button id="next">次の1発言</button><button id="stop">STOP</button></div><div id="notice" role="status"></div>
 <p><a href="/">再接続</a></p>
@@ -232,11 +232,11 @@ el('send').onclick=()=>command('send');el('next').onclick=()=>command('next');el
 MANUAL_PAGE="""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ARENA / ChatGPT</title><style>
 :root{color-scheme:dark;font:16px system-ui;background:#10141c;color:#e3e8f0}body{max-width:720px;margin:auto;padding:14px}a{color:#9cbff9}section{background:#1a2230;border:1px solid #344052;border-radius:12px;padding:12px;margin:12px 0}textarea,button,select{font:inherit;color:inherit;background:#202b3b;border:1px solid #526681;border-radius:8px;padding:10px;box-sizing:border-box}textarea{width:100%;min-height:110px;resize:vertical}button{margin:5px 3px 5px 0}button:disabled{opacity:.4}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#notice,#status{color:#a7b4c8;min-height:22px}#prompt{min-height:100px}small{color:#a7b4c8}
-</style><body><h2>ARENA / ChatGPT</h2><p>v0.2.0 / MANUAL CONNECTOR</p><p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ChatGPT遠隔ブラウザを開く</a>　<a href="/">模擬ARENA</a></p>
-<p>送信・回答のコピーは人間が行います。ブラウザの自動操作・自動取得は行いません。</p><div id="status">接続中</div>
+</style><body><h2>ARENA / ChatGPT</h2><p>v0.3.0 / DESKTOP CONNECTOR</p><p><a href="__DESKTOP__" target="_blank" rel="noopener noreferrer">ChatGPT遠隔ブラウザを開く</a>　<a href="/">模擬ARENA</a></p>
+<p>送信文はVPSのクリップボードへ直接転送できます。ブラウザで送信・回答コピーを行い、ARENAで取り込みます。</p><div id="status">接続中</div>
 <section><h3>1. 送信文を登録</h3><textarea id="new" maxlength="16000" placeholder="ChatGPTに送る文章"></textarea><button id="create">登録</button></section>
-<section><h3>2. ChatGPTへ送信</h3><small id="jobid"></small><textarea id="prompt" readonly></textarea><button id="copy">コピー / 選択</button><button id="sent">手動送信済み</button><button id="cancel">中止</button></section>
-<section><h3>3. 回答を取り込む</h3><textarea id="reply" maxlength="64000" placeholder="ChatGPTの回答を手動で貼り付け"></textarea><button id="import">回答を保存</button><pre id="saved"></pre></section>
+<section><h3>2. ChatGPTへ送信</h3><small id="jobid"></small><textarea id="prompt" readonly></textarea><button id="copy">端末コピー</button><button id="push">VPSへ転送</button><button id="sent">手動送信済み</button><button id="cancel">中止</button></section>
+<section><h3>3. 回答を取り込む</h3><textarea id="reply" maxlength="64000" placeholder="ChatGPTの回答を手動で貼り付け"></textarea><button id="pull">VPSのコピー済み回答を取得</button><button id="import">回答を保存</button><pre id="saved"></pre></section>
 <section><h3>履歴（最新30件）</h3><select id="history"><option value="">最新・進行中</option></select><button id="refresh">更新</button></section>
 <div id="notice" role="status"></div>
 <script nonce="__NONCE__">
@@ -258,7 +258,7 @@ async function load(){
  el('sent').disabled=j?.state!=='DRAFT';
  el('cancel').disabled=!['DRAFT','SENT'].includes(j?.state);
  el('import').disabled=j?.state!=='SENT';
- el('copy').disabled=!j;
+ el('copy').disabled=!j;el('push').disabled=j?.state!=='DRAFT';el('pull').disabled=j?.state!=='SENT';
  el('create').disabled=s.history.some(v=>['DRAFT','SENT'].includes(v.state));
  const h=el('history');h.replaceChildren(new Option('最新・進行中',''));
  for(const v of s.history)h.add(new Option(v.state+' / '+v.preview.slice(0,40),v.id));
@@ -283,6 +283,20 @@ async function command(kind){
  }catch(e){notice('失敗 / '+e.message+' / 同じ操作で再試行');}
  finally{busy=false;}
 }
+async function clipboard(op){
+ if(busy||!current)return;
+ if(op==='get'&&!confirm('ブラウザでコピーした内容を取得します。続けますか？'))return;
+ busy=true;
+ try{
+ const r=await fetch('/api/clipboard',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({op,id:current.id})});
+ const data=await r.json();
+ if(!r.ok)throw Error(data.error||'HTTP '+r.status);
+ if(op==='get'){el('reply').value=data.text;notice('取得成功。内容を確認して保存してください。');}
+ else notice('VPSのクリップボードへ転送成功。ブラウザで貼り付けて送信してください。');
+ }catch(e){notice('転送失敗 / '+e.message);}
+ finally{busy=false;}
+}
+el('push').onclick=()=>clipboard('put');el('pull').onclick=()=>clipboard('get');
 el('copy').onclick=async()=>{
  const f=el('prompt');f.focus();f.select();f.setSelectionRange(0,f.value.length);
  try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(f.value);notice('コピー済み');return;}}catch(e){}
@@ -345,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
         else: self.send(404,{"error":"Not found"})
     def do_POST(self):
         if not self.allowed(): return
-        if self.path not in ("/api/command","/api/manual"): self.send(404,{"error":"Not found"});return
+        if self.path not in ("/api/command","/api/manual","/api/clipboard"): self.send(404,{"error":"Not found"});return
         if self.headers.get("Origin")!="http://"+HOST or not hmac.compare_digest(self.headers.get("X-CSRF-Token","").encode(),CSRF.encode()):
             self.send(403,{"error":"Invalid origin or CSRF"});return
         if self.headers.get("Content-Type")!="application/json": self.send(415,{"error":"Invalid content type"});return
@@ -355,7 +369,19 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=limit: raise ValueError()
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict): raise ValueError()
-            self.send(200,manual_command(data) if self.path=="/api/manual" else command(data))
+            if self.path=="/api/clipboard":
+                from clipboard_bridge import request
+                job=data.get("id")
+                if not isinstance(job,str) or not re.fullmatch(r"[a-f0-9]{32}",job): raise ValueError()
+                op=data.get("op")
+                j=manual_snapshot(job)["job"]
+                if not j or (op,j["state"]) not in (("put","DRAFT"),("get","SENT")):
+                    raise RuntimeError("Invalid job or state")
+                try: result=request(op,j["prompt"] if op=="put" else None)
+                except (OSError,ValueError): self.send(503,{"error":"Desktop bridge unavailable"});return
+                self.send(200,result)
+            else:
+                self.send(200,manual_command(data) if self.path=="/api/manual" else command(data))
         except ValueError: self.send(400,{"error":"Invalid command"})
         except RuntimeError as e: self.send(409,{"error":str(e)})
         except sqlite3.Error: self.send(503,{"error":"Database unavailable"})
