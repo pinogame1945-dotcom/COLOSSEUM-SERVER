@@ -766,7 +766,7 @@ def room_test():
         assert b.round_preview(one)["status"]=="waiting"
         j=b.active()[0];a=j["agent"];i=j["id"]
         grant=ext("ext_claim")
-        assert grant["prompt"]==preview["text"] and "[YOU]\\nhello" in grant["prompt"] and "[モガドール]\\nanswer" in grant["prompt"]
+        assert grant["prompt"]==preview["text"] and "[YOU]\nhello" in grant["prompt"] and "[モガドール]\nanswer" in grant["prompt"]
         ext("ext_draft",result=dict(status="filled",url=urls[a],marker="post-"+a))
         assert ext("ext_begin_send")["prompt"]==grant["prompt"]
         ext("ext_sent",result=dict(status="sent_click"))
@@ -776,7 +776,7 @@ def room_test():
         ext("ext_observe",result=result)
         assert b.row(i)["state"]=="COMPLETE"
         assert b.round_preview(one)["agent"]=="モガドール" and b.round_preview(one)["status"]=="ready"
-        assert "[ChatGPT]\\nnext answer" in b.round_preview(one)["text"]
+        assert "[ChatGPT]\nnext answer" in b.round_preview(one)["text"]
         assert b.round_preview(one)["text"].count("【今回の発言指示】")==1
         token2=b.round_preview(one)["token"]
         b.command(dict(op="round_stop",room=one))
