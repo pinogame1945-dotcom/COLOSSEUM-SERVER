@@ -72,7 +72,7 @@
        const ids=[...new Set(b.flatMap(e=>{const found=[e,...list(e,"[data-chatgpt-selection-message-id]")].map(x=>x.getAttribute("data-chatgpt-selection-message-id")||"").filter(Boolean);if(!found.length&&e.getAttribute("data-message-author-role")==="assistant"&&e.getAttribute("data-message-id"))found.push(e.getAttribute("data-message-id"));return found;}))];
        if(ids.length>1)return {status:"response_ambiguous"};
        complete=last.querySelector("[data-talvt-turn-state]")?.getAttribute("data-talvt-turn-state")==="complete";
-       if(op==="observe"&&complete&&ids.length===1){replyId=ids[0];reply=join(b);}
+       if(op==="observe"&&u&&u!==baseline&&eq(user,body)&&complete&&ids.length===1){replyId=ids[0];reply=join(b);}
      }
    }else if(m){
      const logs=list(document,'[role="log"]');
@@ -86,7 +86,7 @@
          u=prev.getAttribute("data-message-id")||"";user=p.length===1?norm(p[0].innerText):q.length===1?norm(q[0].innerText):"";
        }
        const last=rows.at(-1);
-       if(op==="observe"&&last.getAttribute("data-message-role")==="assistant"){
+       if(op==="observe"&&u&&u!==baseline&&eq(user,body)&&last.getAttribute("data-message-role")==="assistant"){
          const tid=last.getAttribute("data-message-turn-id")||"",group=[last];
          if(tid)for(let i=rows.length-2;i>=0;i--){if(rows[i].getAttribute("data-message-role")!=="assistant"||rows[i].getAttribute("data-message-turn-id")!==tid)break;group.unshift(rows[i]);}
          const streaming=group.some(e=>e.getAttribute("aria-busy")==="true"||list(e,'[data-hatch-markdown-streaming="true"],[aria-busy="true"]').length);
@@ -108,7 +108,7 @@
        const answer=message(rows.at(-1),"assistant"),prev=answer?rows.at(-2):rows.at(-1);
        const e=prev?message(prev,"user"):null;
        if(e){u=id(e,"user");const p=outer(list(e,"p.whitespace-pre-wrap.break-words"));const candidates=[norm(p.map(x=>x.innerText).join("\n")),norm(p.map(x=>x.textContent).join("\n")),norm(e.innerText)];user=candidates.find(v=>eq(v,body))||candidates.find(Boolean)||"";}
-       if(op==="observe"&&answer){
+       if(op==="observe"&&u&&u!==baseline&&eq(user,body)&&answer){
          complete=!answer.hasAttribute("data-busy")&&answer.getAttribute("data-is-streaming")!=="true"&&list(answer,'[data-testid="message-actions"]').length===1;
          replyId=id(answer,"assistant");reply=join(list(answer,"[data-perf-reply-text]"));
        }
