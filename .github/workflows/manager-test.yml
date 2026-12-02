@@ -432,3 +432,68 @@ jobs:
                   except AuthenticationError as e: assert e.code==expected
                   else: raise AssertionError("Unauthorized request accepted")
           PY
+      - name: Test manual connector state and durable response pairing
+        run: |
+          bash -n upgrade-arena-v02.sh
+          python3 - <<'PY'
+          import arena as a, tempfile, threading, urllib.request, urllib.error, json
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as d:
+              a.DB=Path(d)/"arena.db"
+              a.init()
+              j="a"*32
+              def cmd(kind,id=j,**kw):
+                  return a.manual_command(dict(kind=kind,id=id,**kw))
+              def reject(kind,id=j,**kw):
+                  try: cmd(kind,id,**kw)
+                  except (ValueError,RuntimeError): return
+                  raise AssertionError("invalid transition accepted")
+              assert a.manual_snapshot()["job"] is None
+              prompt="日本語\n  code"
+              cmd("create",text=prompt)
+              cmd("create",text=prompt)
+              reject("create",id="b"*32,text="other")
+              reject("import",text="too early")
+              a.init()
+              assert a.manual_snapshot()["job"]["prompt"]==prompt
+              assert a.manual_snapshot()["job"]["state"]=="DRAFT"
+              cmd("sent")
+              cmd("sent")
+              answer="回答\n"+"x"*35984
+              cmd("import",text=answer)
+              cmd("import",text=answer)
+              reject("import",text="different")
+              reject("cancel")
+              a.init()
+              assert a.manual_snapshot(j)["job"]["reply"]==answer
+              assert a.manual_snapshot(j)["job"]["state"]=="IMPORTED"
+              cmd("create",id="b"*32,text="another")
+              cmd("cancel",id="b"*32)
+              reject("sent",id="b"*32)
+              assert a.snapshot()["control"]["state"]=="IDLE"
+              server=a.ThreadingHTTPServer(("127.0.0.1",0),a.Handler)
+              a.HOST="127.0.0.1:"+str(server.server_port)
+              a.AUTH="Basic test"
+              base="http://"+a.HOST
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+              def req(path,auth=True,origin=None,token=None,data=None):
+                  headers={"Authorization":a.AUTH} if auth else {}
+                  if data is not None:
+                      headers.update({"Origin":origin,"X-CSRF-Token":token,"Content-Type":"application/json"})
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers,data=data),timeout=5) as r:
+                          return r.status,r.read()
+                  except urllib.error.HTTPError as e: return e.code,e.read()
+              try:
+                  assert req("/manual",False)[0]==401
+                  assert b"MANUAL CONNECTOR" in req("/manual")[1]
+                  assert req("/api/manual?id=wrong")[0]==400
+                  body=json.dumps(dict(kind="create",id="c"*32,text="test")).encode()
+                  assert req("/api/manual",origin="null",token=a.CSRF,data=body)[0]==403
+                  assert req("/api/manual",origin=base,token="wrong",data=body)[0]==403
+                  assert req("/api/manual",origin=base,token=a.CSRF,data=body)[0]==200
+                  assert json.loads(req("/api/manual")[1])["job"]["state"]=="DRAFT"
+              finally:
+                  server.shutdown()
+                  server.server_close()
+          PY
