@@ -10,8 +10,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - run: bash -n install.sh && bash -n install-v02.sh
-      - run: python3 -m py_compile manager.py deploy.py
+      - run: bash -n install.sh && bash -n install-v02.sh && bash -n install-browser-lab.sh
+      - run: python3 -m py_compile manager.py deploy.py browser_lab.py
       - name: Test status and HTTP handler
         run: |
           python3 - <<'PY'
@@ -140,4 +140,39 @@ jobs:
           finally:
               server.shutdown()
               server.server_close()
+          PY
+      - name: Test browser lab report API and fixture
+        run: |
+          python3 - <<'PY'
+          import json, tempfile, threading, urllib.request
+          from pathlib import Path
+          from unittest.mock import patch
+          import manager, browser_lab
+          with tempfile.TemporaryDirectory() as d:
+              path = Path(d)/"report.json"
+              with patch.object(manager,"LAB_REPORT",str(path)):
+                  assert manager.lab_report()["state"]=="NOT_READY"
+                  path.write_text(json.dumps({"state":"PASS","tests":[]}))
+                  assert manager.lab_report()["state"]=="PASS"
+                  server=manager.ThreadingHTTPServer(("127.0.0.1",0),manager.Handler)
+                  threading.Thread(target=server.serve_forever,daemon=True).start()
+                  try:
+                      base="http://127.0.0.1:"+str(server.server_port)
+                      with urllib.request.urlopen(base+"/download/browser-lab.json",timeout=5) as r:
+                          assert "colosseum-browser-lab.json" in r.headers["Content-Disposition"]
+                          assert json.load(r)["state"]=="PASS"
+                  finally:
+                      server.shutdown()
+                      server.server_close()
+                  path.unlink()
+                  path.symlink_to("/etc/passwd")
+                  assert manager.lab_report()["state"]=="UNAVAILABLE"
+          fixture=browser_lab.ThreadingHTTPServer(("127.0.0.1",0),browser_lab.FixtureHandler)
+          threading.Thread(target=fixture.serve_forever,daemon=True).start()
+          try:
+              with urllib.request.urlopen("http://127.0.0.1:"+str(fixture.server_port)+"/",timeout=5) as r:
+                  assert b"COLOSSEUM LAB" in r.read()
+          finally:
+              fixture.shutdown()
+              fixture.server_close()
           PY
