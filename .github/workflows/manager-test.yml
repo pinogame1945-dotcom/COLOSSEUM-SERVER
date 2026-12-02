@@ -348,3 +348,51 @@ jobs:
                   server.shutdown()
                   server.server_close()
           PY
+      - name: Test online browser sandbox gate and viewer auth
+        run: |
+          bash -n install-online.sh
+          python3 -m py_compile online_browser.py online_gateway.py
+          python3 - <<'PY'
+          import sys, types, os, threading, urllib.request, urllib.error
+          from unittest.mock import MagicMock, patch
+          pw=types.ModuleType("playwright")
+          pw.sync_api=types.ModuleType("playwright.sync_api")
+          pw.sync_api.sync_playwright=MagicMock()
+          sys.modules["playwright"]=pw
+          sys.modules["playwright.sync_api"]=pw.sync_api
+          import online_browser as b, online_gateway as g
+          p=MagicMock()
+          context=p.chromium.launch_persistent_context.return_value
+          page=MagicMock()
+          context.pages=[page]
+          engine=b.Engine(p)
+          with patch.dict(os.environ,{"CHROMIUM_EXECUTABLE":"/root-owned/chrome"}):
+              page.locator.return_value.inner_text.return_value="Seccomp-BPF sandbox No"
+              engine.action(1,"start")
+              assert engine.slots[1]["state"]=="FAILED"
+              assert engine.slots[1]["desired"] is False
+              assert page.goto.call_count==1
+              assert p.chromium.launch_persistent_context.call_args.kwargs["chromium_sandbox"] is True
+              page.reset_mock()
+              page.locator.return_value.inner_text.return_value="Seccomp-BPF sandbox Yes\\nYou are adequately sandboxed."
+              engine.action(1,"start")
+              assert engine.slots[1]["state"]=="RUNNING"
+              assert page.goto.call_args.args[0]=="https://chatgpt.com/"
+          server=g.ThreadingHTTPServer(("127.0.0.1",0),g.Handler)
+          g.HOST="127.0.0.1:"+str(server.server_port)
+          g.AUTH="Basic test"
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          def req(path,auth=True):
+              headers={"Authorization":g.AUTH} if auth else {}
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("http://"+g.HOST+path,headers=headers),timeout=5) as r:
+                      return r.status,r.read()
+              except urllib.error.HTTPError as e: return e.code,e.read()
+          try:
+              assert req("/remote/1",False)[0]==401
+              assert req("/remote/2")[0]==404
+              assert b"ONLINE BROWSER" in req("/remote/1")[1]
+          finally:
+              server.shutdown()
+              server.server_close()
+          PY
