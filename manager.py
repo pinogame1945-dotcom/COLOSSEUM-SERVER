@@ -9,7 +9,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+RELEASE = os.path.basename(os.path.dirname(os.path.realpath(__file__)))
 LOCK = Lock()
 PREVIOUS = None
 
@@ -36,7 +37,7 @@ def status():
     d = shutil.disk_usage("/")
     with open("/proc/uptime", encoding="utf-8") as f:
         uptime = int(float(f.read().split()[0]))
-    return dict(version=VERSION, cpu_percent=cpu(), cpu_count=os.cpu_count(),
+    return dict(version=VERSION, release=RELEASE, cpu_percent=cpu(), cpu_count=os.cpu_count(),
                 memory_total=m["MemTotal"], memory_used=m["MemTotal"]-m["MemAvailable"],
                 swap_total=m["SwapTotal"], swap_used=m["SwapTotal"]-m["SwapFree"],
                 disk_total=d.total, disk_used=d.used, disk_free=d.free,
@@ -52,15 +53,16 @@ body{margin:0 auto;max-width:680px;padding:20px}h1{font-size:22px;margin:0 0 4px
 .card{background:#1a2230;border:1px solid #344052;border-radius:12px;padding:16px;min-width:0}.label{font-size:12px;color:#9fadc2;letter-spacing:.08em}
 .val{font-size:22px;font-weight:650;margin:9px 0;overflow-wrap:anywhere}.detail{font-size:12px;color:#a7b4c8}
 progress{width:100%;height:8px;accent-color:#81a9eb}.wide{grid-column:1/-1}#connection{margin:16px 0;color:#a7b4c8}
-</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.1.0 / READ ONLY</div>
+</style></head><body><h1>COLOSSEUM MANAGER</h1><div class="sub">SERVER CONTROL / v0.2.0 / MONITOR</div>
 <div class="grid">
 <div class="card"><div class="label">CPU</div><div class="val" id="cpu">--</div><progress id="cp" max="100"></progress><div class="detail" id="cores"></div></div>
 <div class="card"><div class="label">MEMORY</div><div class="val" id="mem">--</div><progress id="mp" max="100"></progress><div class="detail" id="mt"></div></div>
 <div class="card"><div class="label">DISK</div><div class="val" id="disk">--</div><progress id="dp" max="100"></progress><div class="detail" id="dt"></div></div>
 <div class="card"><div class="label">SWAP</div><div class="val" id="swap">--</div><progress id="sp" max="100"></progress><div class="detail" id="st"></div></div>
 <div class="card wide"><div class="label">UPTIME</div><div class="val" id="uptime">--</div><div class="detail" id="load"></div></div></div>
-<div id="connection" role="status">接続中...</div>
+<p><a id="deploy" style="color:#81a9eb" href="#">更新・ロールバック / UPDATE</a></p><div id="connection" role="status">接続中...</div>
 <script>
+document.getElementById('deploy').href='http://'+location.hostname+':8766/';
 const el=id=>document.getElementById(id), set=(id,v)=>el(id).textContent=v;
 const gib=n=>(n/1073741824).toFixed(2)+' GiB';
 function meter(id,v,t){el(id).value=t?100*v/t:0;}
@@ -74,7 +76,7 @@ try{
  set('swap',gib(s.swap_used));meter('sp',s.swap_used,s.swap_total);set('st','/ '+gib(s.swap_total));
  const u=s.uptime_seconds;set('uptime',Math.floor(u/86400)+'日 '+Math.floor(u%86400/3600)+'時間 '+Math.floor(u%3600/60)+'分');
  set('load','Load average: '+s.load.map(x=>x.toFixed(2)).join(' / '));
- set('connection','ONLINE / '+new Date().toLocaleTimeString());
+ set('connection','ONLINE / '+s.version+' / '+s.release.slice(0,12)+' / '+new Date().toLocaleTimeString());
 }catch(e){set('connection','OFFLINE / 更新失敗');}
 finally{setTimeout(refresh,3000);}
 }refresh();
