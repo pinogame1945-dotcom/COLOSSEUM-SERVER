@@ -8,7 +8,7 @@ test_output=$(python3 extension_bridge.py --test)
 printf "%s\n" "$test_output"
 [[ "$test_output" == *"Extension automated relay offline regression PASS"* ]] || { echo "ERROR: offline test did not report PASS"; exit 1; }
 [[ "$test_output" == *"Room isolation, history, multi-target and restore offline regression PASS"* ]] || { echo "ERROR: room regression did not report PASS"; exit 1; }
-[[ "$test_output" == *"Human-approved round robin and stop regression PASS"* ]] || { echo "ERROR: round robin regression did not report PASS"; exit 1; }
+[[ "$test_output" == *"Automatic round robin and stop regression PASS"* ]] || { echo "ERROR: round robin regression did not report PASS"; exit 1; }
 [[ "$test_output" == *"Already-open chat route readiness regression PASS"* ]] || { echo "ERROR: ready route regression did not report PASS"; exit 1; }
 [[ "$test_output" == *"Round payload delivery and history regression PASS"* ]] || { echo "ERROR: relay payload regression did not report PASS"; exit 1; }
 python3 -m json.tool extension/manifest.json >/dev/null
