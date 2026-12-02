@@ -396,3 +396,39 @@ jobs:
               server.shutdown()
               server.server_close()
           PY
+      - name: Test noVNC desktop authentication
+        run: |
+          bash -n install-desktop.sh desktop-session.sh
+          python3 -m py_compile desktop_auth.py
+          python3 - <<'PY'
+          import sys, types, tempfile, os, base64
+          from pathlib import Path
+          from unittest.mock import patch
+          mod=types.ModuleType("websockify.auth_plugins")
+          class AuthenticationError(Exception):
+              def __init__(self,response_code=403,response_headers=None):
+                  self.code=response_code
+          mod.AuthenticationError=AuthenticationError
+          sys.modules["websockify"]=types.ModuleType("websockify")
+          sys.modules["websockify.auth_plugins"]=mod
+          from desktop_auth import TailnetAuth
+          with tempfile.TemporaryDirectory() as d:
+              secret="a"*48
+              Path(d,"password").write_text(secret)
+              with patch.dict(os.environ,{"CREDENTIALS_DIRECTORY":d}):
+                  auth=TailnetAuth("100.64.0.1:8770")
+              good={"Host":"100.64.0.1:8770","Authorization":"Basic "+base64.b64encode(("admin:"+secret).encode()).decode()}
+              auth.authenticate(good,None,None)
+              ws=dict(good,Upgrade="websocket",Origin="http://100.64.0.1:8770")
+              auth.authenticate(ws,None,None)
+              for h,expected in [
+                  ({"Host":good["Host"]},401),
+                  (dict(good,Host="example.org"),403),
+                  (dict(ws,Origin="null"),403),
+                  (dict(ws,Origin="https://example.org"),403),
+                  (dict(good,Upgrade="websocket"),403),
+                  (dict(ws,Authorization="Basic wrong"),401)]:
+                  try: auth.authenticate(h,None,None)
+                  except AuthenticationError as e: assert e.code==expected
+                  else: raise AssertionError("Unauthorized request accepted")
+          PY
