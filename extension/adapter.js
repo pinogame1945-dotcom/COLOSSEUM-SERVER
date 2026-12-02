@@ -2,14 +2,14 @@
  * One user-approved prompt only; no hidden endpoints, challenges or retries.
  * Requires unambiguous UI, thread, post and reply identities. */
 const adapter = ({agent,op,body="",expectedUrl="",baseline=""})=>{
- if(!["draft","observe"].includes(op))return {status:"invalid_op"};
  const host=location.hostname, path=location.pathname;
  const g=agent==="ChatGPT", m=agent==="モガドール", c=agent==="Claude";
  const origin=g?["chatgpt.com","www.chatgpt.com"].includes(host):m?host==="muse.ai":c?host==="claude.ai":false;
  if(!origin||location.protocol!=="https:"||(location.port&&location.port!=="443"))return {status:"origin"};
  const home=g?path==="/":m?path==="/thread/new":path==="/new";
  const thread=g?/^\/(?:g\/[A-Za-z0-9_-]+\/)?c\/[a-zA-Z0-9_-]+\/?$/.test(path):m?/^\/thread\/[a-zA-Z0-9-]+\/?$/.test(path)&&!home:/^\/chat\/[a-fA-F0-9-]{36}\/?$/.test(path);
- if((!home&&!thread)||(home&&(location.search||location.hash)))return {status:"route_not_supported"};
+ if((!home&&!thread)||location.search||location.hash)return {status:"route_not_supported"};
+ if(document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"],#challenge-form'))return {status:"access_check"};
  const vis=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden";
  const list=(r,s)=>Array.from(r.querySelectorAll(s)).filter(vis);
  const usable=e=>vis(e)&&!e.disabled&&!e.readOnly&&e.getAttribute("aria-disabled")!=="true";
@@ -40,7 +40,7 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline=""})=>{
  }
  if(!scope||!editor)return {status:"composer_missing_or_ambiguous"};
  const url=location.origin+location.pathname;
- if(expectedUrl&&op!=="observe"&&url!==expectedUrl)return {status:"thread_changed"};
+ if(expectedUrl&&url!==expectedUrl)return {status:"thread_changed"};
  const busy=list(scope,"button").some(stop)||(c&&(list(scope,"[data-busy],[data-stop-arm]").length>0||list(document,'[data-testid="assistant-message"][data-busy],[data-testid="assistant-message"][data-is-streaming="true"]').length>0));
  const readEditor=()=>editor.isContentEditable?editor.innerText:editor.value;
  const plainTree=e=>{
@@ -136,6 +136,12 @@ const adapter = ({agent,op,body="",expectedUrl="",baseline=""})=>{
      setter.call(editor,body);editor.dispatchEvent(new Event("input",{bubbles:true}));
    }
    return {status:editor.isConnected&&match()?"filled":"verify_pending",url,home,marker:snap.marker};
+ }
+ if(op==="approve"){
+   if(snap.marker!==baseline||!match())return {status:"draft_or_post_changed"};
+   const buttons=list(scope,"button").filter(e=>c?e.getAttribute("data-testid")==="chat-input-send":/^(send|send message|送信|メッセージを送信)$/i.test(label(e))||e.getAttribute("data-testid")==="send-button");
+   if(buttons.length!==1||!usable(buttons[0]))return {status:"send_not_ready"};
+   buttons[0].click();return {status:"sent_click"};
  }
  return {status:"invalid_op"};
 }
