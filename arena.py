@@ -408,12 +408,12 @@ function menu(show){el("sidebar").hidden=!show;el("shade").hidden=!show;document
 function openModal(){el("modal").hidden=false;el("createerror").textContent="";}
 function renderList(s){const k=JSON.stringify([room,s.rooms]);if(k===listKey)return;listKey=k;const f=document.createDocumentFragment();for(const r of s.rooms){const b=node("button",r.title,"room"+(room===r.id?" active":""));b.onclick=()=>selectRoom(r.id);f.append(b);}if(!s.rooms.length)f.append(node("div","履歴はまだありません","muted"));el("rooms").replaceChildren(f);}
 function targetList(){if(!state?.room)return [];const v=el("target").value;return v==="ALL"?state.room.members.map(m=>m.agent):[v];}
-function composerState(){const t=targetList(),m=state?.room?.members||[];const ready=t.length&&t.every(a=>m.some(x=>x.agent===a&&x.ready));el("send").disabled=busy||!ready;el("sendhint").textContent=ready?"": "会話画面の接続待ち";
- const r=state?.round;el("roundpanel").hidden=!r||["idle","stopped"].includes(r.status);
+function composerState(){const t=targetList(),m=state?.room?.members||[];const ready=t.length&&m.some(x=>x.agent===t[0]&&x.ready);el("send").disabled=busy||!ready;el("sendhint").textContent=ready?"": "会話画面の接続待ち";
+ const r=state?.round;el("roundpanel").hidden=!r||r.status==="idle"||(r.status==="stopped"&&!r.detail);
  el("roundlabel").textContent=!r?"":r.status==="ready"?"輪番 "+r.turn+"：次は "+r.agent:r.status==="waiting"?"参加AIの回答待ち":r.detail||"輪番停止";
  el("nextturn").textContent=r?.agent?"次へ： "+r.agent:"次の発言";el("nextturn").disabled=busy||r?.status!=="ready";el("roundstop").disabled=busy;
  el("preview").hidden=r?.status!=="ready";el("roundtext").textContent=r?.text||"";
- if(m.length>1&&!state?.history?.length){el("target").value="ALL";el("target").disabled=true;}else el("target").disabled=false;
+ el("target").disabled=false;
 }
 function render(s,forceBottom=false){
  state=s;renderList(s);if(!s.room){el("headtitle").textContent="COLOSSEUM";el("members").hidden=true;el("footer").hidden=true;return;}
@@ -421,7 +421,7 @@ function render(s,forceBottom=false){
  const mk=JSON.stringify(s.room.members);
  if(mk!==memberKey){memberKey=mk;const f=document.createDocumentFragment();for(const m of s.room.members){const chip=node("span",m.agent,"chip "+(m.ready?"ready":"wait"));chip.title=m.detail|| (m.ready?"接続":"未接続");f.append(chip);}
  if(s.room.members.some(m=>!m.ready)){const b=node("button","接続・復旧");b.id="connect";b.onclick=connectRoom;f.append(b);const msg=s.room.members.filter(m=>!m.ready&&m.detail).map(m=>m.agent+"："+m.detail).join(" / ");if(msg)f.append(node("span",msg,"muted"));}
- el("members").replaceChildren(f);const old=el("target").value,opts=[];if(s.room.members.length>1)opts.push(new Option("全員","ALL"));for(const m of s.room.members)opts.push(new Option(m.agent,m.agent));el("target").replaceChildren(...opts);if(opts.some(x=>x.value===old))el("target").value=old;}
+ el("members").replaceChildren(f);const old=el("target").value,opts=[];if(s.room.members.length>1)opts.push(new Option("全員（輪番）","ALL"));for(const m of s.room.members)opts.push(new Option(m.agent,m.agent));el("target").replaceChildren(...opts);if(opts.some(x=>x.value===old))el("target").value=old;}
  composerState();
  const k=JSON.stringify([s.history,older,cursor]);if(k===renderKey&&!forceBottom)return;renderKey=k;
  const sc=el("history"),bottom=sc.scrollHeight-sc.scrollTop-sc.clientHeight<90;
