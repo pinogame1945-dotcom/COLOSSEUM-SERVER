@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "COLOSSEUM ARENA",
+  "version": "0.5.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzWz/hGBc28vyQLv4T+Nzw1M9YxYQG3KhvHcvTCwtpV6gTiw5FIJhJ0nmonvJeplK84ITaAPHWdMTo6ODNh+bdixhjPkfOyM97Y3Va2PGDbE0usDvBc+gMCfUbY8lfI4Fr9HdK+ImpO9KBY/+LbAgSx0RItC1qOA/dW45Hz7KlD+ICpatcFIdFBeSbeInVr/+0gpKunc3Z/mV8ICHq9DxwclKnzuegcZe5oS9WPHsRyeeTAz6jOo+LsH6Lhw0M+G3yaXLVb9LDicruhjZyO/U/TH/TNAiwwrvlo5Ko2utP4b5SI7mCs1vAqCVpM2AamzGgzMzitiaJ3/GhAThYBDMnwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}
