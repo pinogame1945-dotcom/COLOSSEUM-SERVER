@@ -54,6 +54,8 @@ class Bridge:
         if self.epoch!=epoch:
             for j in self.active():
                 self.update(j["id"],state="UNCERTAIN",detail="extension connection changed; no automatic resend")
+            self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='extension connection changed before approval' WHERE state='DRAFT'")
+            self.db.commit()
             self.candidates.clear()
         self.epoch=epoch;self.tabs=tabs;self.seen=time.monotonic()
         self.expire()
@@ -135,7 +137,7 @@ class Bridge:
             return {"ok":True}
         if op=="ext_observe":
             if j["state"]!="WAITING" or j["marker"] is None:raise ValueError("Not waiting")
-            if r.get("status") in ("origin","route_not_supported","artifact_not_supported","response_ambiguous","thread_changed"):
+            if r.get("status") in ("origin","route_not_supported","artifact_not_supported","response_ambiguous","thread_changed","access_check"):
                 self.update(i,state="UNCERTAIN",detail=r["status"]);return {"ok":True}
             if r.get("status")!="ok" or r.get("url")!=u:
                 self.candidates.pop(i,None);return {"ok":True}
@@ -213,7 +215,7 @@ def test():
         b.command(dict(op="approve",id=i))
         ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=u,marker="post"))
         ext("ext_begin_send")
-        epoch="f"*36;scan()
+        epoch="ffffffff-ffff-ffff-ffff-ffffffffffff";scan()
         assert b.row(i)["state"]=="UNCERTAIN"
         reject(lambda:ext("ext_begin_send"))
         assert not route(a,"https://accounts.google.com/")
