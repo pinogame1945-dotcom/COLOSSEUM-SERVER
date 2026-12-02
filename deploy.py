@@ -171,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
             "Cache-Control":"no-store",
             "X-Frame-Options":"DENY",
             "X-Content-Type-Options":"nosniff",
-            "Referrer-Policy":"no-referrer",
+            "Referrer-Policy":"same-origin",
             "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
         }.items():
             self.send_header(key,val)
@@ -217,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
 <title>COLOSSEUM DEPLOY</title><style>
 :root{color-scheme:dark;font-family:system-ui;background:#10141c;color:#e3e8f0}
 body{max-width:560px;margin:auto;padding:20px}a{color:#9cbff9}button{display:block;width:100%;padding:16px;margin:12px 0;border:1px solid #526681;border-radius:9px;font-size:16px}code{overflow-wrap:anywhere}p{line-height:1.5}</style>
-<h2>COLOSSEUM DEPLOY</h2><p>更新コントローラー / 0.2</p>"""
+<h2>COLOSSEUM DEPLOY</h2><p>更新コントローラー / 0.2.1</p>"""
         page += "<p>現在: <code>"+selected()+"</code></p>"
         page += "<p>前回: <code>"+(previous() or "なし")+"</code></p>"
         page += "<p>状態: "+html.escape("実行中" if LOCK.locked() else MESSAGE)+"</p>"
