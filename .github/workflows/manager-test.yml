@@ -435,6 +435,9 @@ jobs:
       - name: Test manual connector state and durable response pairing
         run: |
           bash -n upgrade-arena-v02.sh
+          bash -n upgrade-desktop-bridge.sh desktop-session-bridge.sh
+          python3 -m py_compile clipboard_bridge.py
+          python3 relay_ledger.py
           python3 - <<'PY'
           import arena as a, tempfile, threading, urllib.request, urllib.error, json
           from pathlib import Path
@@ -486,7 +489,7 @@ jobs:
                   except urllib.error.HTTPError as e: return e.code,e.read()
               try:
                   assert req("/manual",False)[0]==401
-                  assert b"MANUAL CONNECTOR" in req("/manual")[1]
+                  assert b"DESKTOP CONNECTOR" in req("/manual")[1]
                   assert req("/api/manual?id=wrong")[0]==400
                   body=json.dumps(dict(kind="create",id="c"*32,text="test")).encode()
                   assert req("/api/manual",origin="null",token=a.CSRF,data=body)[0]==403
