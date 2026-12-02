@@ -8,6 +8,7 @@ ORIGIN="chrome-extension://lkkcmjdhcbdjnpkkpnafljcmhjnfimbb/"
 MAX=900000
 AGENTS={"ChatGPT":{"chatgpt.com","www.chatgpt.com"},"モガドール":{"muse.ai"},"Claude":{"claude.ai"}}
 DB=Path.home()/"live-relay.db"
+NEW_URL={"ChatGPT":"https://chatgpt.com/","モガドール":"https://muse.ai/thread/new","Claude":"https://claude.ai/new"}
 def route(agent,url):
     if not isinstance(url,str) or len(url)>512:return False
     p=urlsplit(url)
@@ -16,16 +17,38 @@ def route(agent,url):
               "モガドール":r"/thread/(?:new|[A-Za-z0-9-]+/?)",
               "Claude":r"/(?:new|chat/[A-Fa-f0-9-]{36}/?)"}
     return bool(re.fullmatch(patterns[agent],p.path))
-def home(url):return urlsplit(url).path in ("/","/thread/new","/new")
+def home(url):return urlsplit(url).path.rstrip("/") in ("","/thread/new","/new")
 class Bridge:
     def __init__(self,db=DB):
         self.db=sqlite3.connect(db)
         self.db.row_factory=sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,agent TEXT NOT NULL,prompt TEXT NOT NULL,state TEXT NOT NULL,url TEXT,marker TEXT,post TEXT,reply_id TEXT,reply TEXT,deadline REAL,detail TEXT,created REAL NOT NULL)""")
         self.db.execute("CREATE TABLE IF NOT EXISTS extension_jobs(id TEXT PRIMARY KEY,tab INTEGER NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS conversation_catalog(id TEXT PRIMARY KEY,agent TEXT NOT NULL,url TEXT NOT NULL,created REAL NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS conversation_jobs(id TEXT PRIMARY KEY,conversation TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS conversation_current(agent TEXT PRIMARY KEY,conversation TEXT NOT NULL)")
         self.db.execute("UPDATE jobs SET state='UNCERTAIN',detail='bridge restarted; no automatic resend' WHERE state IN ('DRAFTING','DRAFT','WAITING','SENDING','QUEUED','READY')")
         self.db.commit()
-        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={}
+        self.epoch=None;self.seen=0;self.tabs={a:[] for a in AGENTS};self.candidates={};self.missing_since={};self.observe_gap_since={};self.navigation={}
+    def current_conversation(self,a):
+        r=self.db.execute("SELECT c.* FROM conversation_current x JOIN conversation_catalog c ON x.conversation=c.id WHERE x.agent=?",(a,)).fetchone()
+        return dict(r) if r else None
+    def select_conversation(self,a,u,i):
+        self.db.execute("INSERT INTO conversation_catalog VALUES(?,?,?,?)",(i,a,u,time.time()))
+        self.db.execute("INSERT OR REPLACE INTO conversation_current VALUES(?,?)",(a,i))
+    def navigation_tick(self,tabs):
+        actions=[]
+        for a,n in self.navigation.items():
+            if n["state"] not in ("QUEUED","OPENING","LOADING"):continue
+            if time.time()>n["deadline"]:
+                n.update(state="FAILED",detail="会話画面の確定タイムアウト");continue
+            if n["state"]=="QUEUED":actions.append(dict(id=n["id"],agent=a,tab=n["tab"],previous=n["previous"],url=NEW_URL[a]))
+            if n["state"]=="LOADING":
+                matches=tabs[a]
+                if len(matches)==1 and matches[0]["tab"]==n["tab"] and home(matches[0]["url"]):
+                    with self.db:self.select_conversation(a,matches[0]["url"],n["id"])
+                    n.update(state="COMPLETE",detail="新規会話画面を確認")
+        return actions
     def row(self,i):
         r=self.db.execute("SELECT * FROM jobs WHERE id=?",(i,)).fetchone()
         return dict(r) if r else None
@@ -55,7 +78,7 @@ class Bridge:
     def state(self):
         self.expire()
         online=self.epoch is not None and time.monotonic()-self.seen<15
-        return {"ok":True,"mode":"extension-auto","online":online,"tabs":{a:len(t) if online else 0 for a,t in self.tabs.items()},"jobs":[dict(r) for r in self.db.execute("SELECT id,agent,prompt,state,reply,detail,created FROM jobs ORDER BY created DESC LIMIT 12")]}
+        return {"ok":True,"mode":"extension-auto","online":online,"conversations":{a:{"registered":bool(c),"confirmed":bool(c and not home(c["url"])),"current_matches":bool(c and online and len(self.tabs[a])==1 and self.tabs[a][0]["url"]==c["url"])} for a in AGENTS for c in [self.current_conversation(a)]},"navigation":{a:{k:n[k] for k in ("state","detail")} for a,n in self.navigation.items()},"tabs":{a:len(t) if online else 0 for a,t in self.tabs.items()},"jobs":[dict(r) for r in self.db.execute("SELECT id,agent,prompt,state,reply,detail,created FROM jobs ORDER BY created DESC LIMIT 12")]}
     def scan(self,d):
         epoch=d.get("epoch");rows=d.get("tabs")
         if not isinstance(epoch,str) or not re.fullmatch("[a-f0-9-]{36}",epoch) or not isinstance(rows,list) or len(rows)>100:raise ValueError("Invalid scan")
@@ -72,6 +95,8 @@ class Bridge:
             self.candidates.clear()
             self.missing_since.clear()
             self.observe_gap_since.clear()
+            for n in self.navigation.values():
+                if n["state"] in ("QUEUED","OPENING","LOADING"):n.update(state="FAILED",detail="接続変更。新規会話は再実行しない")
         self.epoch=epoch;self.tabs=tabs;self.seen=time.monotonic()
         self.expire()
         result=[]
@@ -95,16 +120,44 @@ class Bridge:
             if current!=j["url"] and not (j["state"] in ("SENDING","WAITING") and home(j["url"]) and not home(current) and not j["marker"] and not j["post"]):
                 self.update(i,state="UNCERTAIN",detail="thread changed");continue
             result.append(dict(id=i,agent=j["agent"],prompt=j["prompt"],state=j["state"],url=j["url"],current=current,marker=j["marker"],tab=t["tab"]))
-        return {"ok":True,"jobs":result}
+        return {"ok":True,"jobs":result,"navigation":self.navigation_tick(tabs)}
     def command(self,d,ext=False):
         self.expire()
         op=d.get("op")
         if not ext and op=="state":return self.state()
         if ext and op=="ext_scan":return self.scan(d)
         if ext and (d.get("epoch")!=self.epoch or self.epoch is None or time.monotonic()-self.seen>=15):raise ValueError("Extension offline")
-        if not ext and op not in ("submit","draft","approve","stop"):raise ValueError("Invalid operation")
+        if not ext and op not in ("submit","draft","approve","stop","new_chat"):raise ValueError("Invalid operation")
         i=d.get("id")
         if not isinstance(i,str) or not re.fullmatch("[a-f0-9]{32}",i):raise ValueError("Invalid ID")
+        if not ext and op=="new_chat":
+            a=d.get("agent")
+            if a not in AGENTS:raise ValueError("Invalid agent")
+            if self.epoch is None or time.monotonic()-self.seen>=15:raise ValueError("Extension offline")
+            n=self.navigation.get(a)
+            if n and n["id"]==i:return self.state()
+            if self.db.execute("SELECT 1 FROM conversation_catalog WHERE id=?",(i,)).fetchone():return self.state()
+            if n and n["state"] in ("QUEUED","OPENING","LOADING"):raise ValueError("New chat already pending")
+            if any(j["agent"]==a for j in self.active()):raise ValueError("Stop active tracking first")
+            if len(self.tabs[a])>1:raise ValueError("Multiple tabs; select one first")
+            t=self.tabs[a][0] if self.tabs[a] else None
+            self.navigation[a]=dict(id=i,state="QUEUED",tab=t["tab"] if t else None,previous=t["url"] if t else None,deadline=time.time()+45,detail="新規会話を開く処理待ち")
+            return self.state()
+        if ext and op in ("ext_open_claim","ext_open_done"):
+            a=d.get("agent");n=self.navigation.get(a)
+            if not n or n["id"]!=i or time.time()>n["deadline"]:raise ValueError("Navigation expired")
+            if op=="ext_open_claim":
+                if n["state"]!="QUEUED":raise ValueError("Already claimed")
+                n.update(state="OPENING",detail="新規会話を開いています")
+                return {"ok":True,"url":NEW_URL[a],"tab":n["tab"],"previous":n["previous"]}
+            if n["state"]!="OPENING":raise ValueError("Wrong navigation state")
+            tab=d.get("tab")
+            if d.get("success") is True and type(tab)==int and tab>=0 and (n["tab"] is None or n["tab"]==tab):
+                n.update(state="LOADING",tab=tab,detail="新規会話画面の確認待ち")
+                self.db.execute("UPDATE jobs SET state='STOPPED',detail='新規会話の開始により旧追跡を終了' WHERE agent=? AND state IN ('DRAFT','UNCERTAIN')",(a,))
+                self.db.commit()
+            else:n.update(state="FAILED",detail="新規会話を開けません。ブラウザを確認してください")
+            return {"ok":True}
         j=self.row(i)
         if not ext and op in ("submit","draft"):
             a=d.get("agent");p=d.get("text")
@@ -112,6 +165,8 @@ class Bridge:
             if j:
                 if (j["agent"],j["prompt"])!=(a,p):raise ValueError("ID reused")
                 return self.state()
+            n=self.navigation.get(a)
+            if n and n["state"] in ("QUEUED","OPENING","LOADING"):raise ValueError("New chat is loading")
             if self.db.execute("SELECT 1 FROM jobs WHERE agent=? AND state IN ('DRAFT','QUEUED','DRAFTING','READY','WAITING','SENDING','UNCERTAIN')",(a,)).fetchone():raise ValueError("Resolve existing job first")
             if self.epoch is None or time.monotonic()-self.seen>=15 or len(self.tabs[a])!=1:raise ValueError("Open exactly one supported conversation tab for this AI")
             t=self.tabs[a][0]
@@ -120,6 +175,12 @@ class Bridge:
                 direct=op=="submit"
                 self.db.execute("INSERT INTO jobs(id,agent,prompt,state,created,url,deadline,detail) VALUES(?,?,?,?,?,?,?,?)",(i,a,p,"QUEUED" if direct else "DRAFT",now,t["url"],now+300 if direct else None,"投稿受付済み。処理待ち" if direct else "投稿許可待ち"))
                 self.db.execute("INSERT INTO extension_jobs VALUES(?,?)",(i,t["tab"]))
+                c=self.current_conversation(a)
+                if not c or c["url"]!=t["url"]:
+                    # Existing tabs may be adopted only by an explicit human submission.
+                    self.select_conversation(a,t["url"],i)
+                    c=self.current_conversation(a)
+                self.db.execute("INSERT INTO conversation_jobs VALUES(?,?)",(i,c["id"]))
             return self.state()
         if not j:raise ValueError("Job not found")
         if not ext:
@@ -188,6 +249,11 @@ class Bridge:
                 self.update(i,state="UNCERTAIN",detail="unexpected post");return {"ok":True}
             if j["url"]!=u and not (home(j["url"]) and not home(u) and not j["marker"] and not j["post"]):
                 self.update(i,state="UNCERTAIN",detail="thread changed");return {"ok":True}
+            if home(j["url"]) and home(u) and not j["marker"]:
+                # Do not bind an optimistic post ID on the new-chat route.
+                self.candidates.pop(i,None)
+                self.update(i,detail="初回投稿確認中。固有URL確定待ち")
+                return {"ok":True}
             self.update(i,url=u,post=marker,detail="投稿確認済み。回答待ち")
             if r.get("complete") is not True or r.get("busy") is not False or not isinstance(rid,str) or not rid or len(rid)>512 or rid==marker or not isinstance(reply,str) or not reply:
                 self.candidates.pop(i,None);return {"ok":True}
@@ -199,6 +265,8 @@ class Bridge:
                 self.candidates[i]=(candidate,time.monotonic());return {"ok":True}
             if time.monotonic()-old[1]<1:return {"ok":True}
             self.update(i,state="COMPLETE",reply_id=rid,reply=reply,detail="投稿・回答照合完了")
+            self.db.execute("UPDATE conversation_catalog SET url=? WHERE id=(SELECT conversation FROM conversation_jobs WHERE id=?)",(u,i))
+            self.db.commit()
             self.candidates.pop(i,None);return {"ok":True}
         raise ValueError("Invalid extension operation")
 class Handler(socketserver.StreamRequestHandler):
@@ -240,7 +308,7 @@ def native():
         if len(raw)!=n:raise SystemExit("Incomplete frame")
         try:
             d=json.loads(raw)
-            if not isinstance(d,dict) or d.get("op") not in ("ext_scan","ext_claim","ext_draft","ext_begin_send","ext_sent","ext_observe","ext_fail"):raise ValueError("Invalid operation")
+            if not isinstance(d,dict) or d.get("op") not in ("ext_scan","ext_claim","ext_draft","ext_begin_send","ext_sent","ext_observe","ext_fail","ext_open_claim","ext_open_done"):raise ValueError("Invalid operation")
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
                 sock.settimeout(8);sock.connect(SOCK)
                 sock.sendall(json.dumps(d,ensure_ascii=False).encode()+b"\n")
@@ -276,6 +344,10 @@ def test():
         assert empty_scan()["jobs"]==[]
         assert b.row(i)["state"]=="WAITING"
         reject(lambda:ext("ext_begin_send"))
+        # A visible optimistic post at the home route must not bind the final identity.
+        scan()
+        ext("ext_observe",result=dict(status="ok",url=u,marker="optimistic",matched=True,complete=False,busy=True))
+        assert b.row(i)["post"] is None
         u="https://chatgpt.com/c/abc";scan()
         assert i not in b.missing_since
         ext("ext_observe",result=dict(status="route_not_supported"))
@@ -293,6 +365,7 @@ def test():
         b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
         ext("ext_observe",result=r)
         assert b.row(i)["state"]=="COMPLETE"
+        assert b.current_conversation(a)["url"]==u
         i="b"*32
         b.command(dict(op="draft",id=i,agent=a,text="hello"))
         b.command(dict(op="approve",id=i))
@@ -378,6 +451,17 @@ def test():
         ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
         ext("ext_observe",result=dict(status="access_check"))
         assert b.row(i)["state"]=="UNCERTAIN"
+        b.command(dict(op="stop",id=i))
+        i="5"*32
+        b.command(dict(op="new_chat",id=i,agent=a))
+        assert scan()["navigation"][0]["url"]==NEW_URL[a]
+        nav=b.command(dict(op="ext_open_claim",id=i,agent=a,epoch=epoch),True)
+        assert nav["tab"]==1 and nav["previous"]==u
+        reject(lambda:b.command(dict(op="ext_open_claim",id=i,agent=a,epoch=epoch),True))
+        b.command(dict(op="ext_open_done",id=i,agent=a,epoch=epoch,success=True,tab=1),True)
+        u=NEW_URL[a];scan()
+        assert b.navigation[a]["state"]=="COMPLETE"
+        assert b.current_conversation(a)["url"]==u
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
