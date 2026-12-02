@@ -45,11 +45,13 @@ def conversation_plan(order,replies):
         if control=="STOP":return dict(status="stopped",detail="@STOP")
         if pending:
             # A directed recipient replies only to its requester; no nested exchange.
+            if who not in pending:return dict(status="stopped",detail="旧輪番。新しい発言から開始してください")
             pending.remove(who)
             answers.append(key)
             if not pending and ask:return dict(status="stopped",detail="@YOU")
             continue
         if owner is not None:
+            if who!=owner:return dict(status="stopped",detail="旧輪番。新しい発言から開始してください")
             owner=None;answers=[];source=None;ask=False
         else:
             normal=order[(order.index(who)+1)%len(order)]
@@ -758,8 +760,27 @@ def test():
     print("Extension automated relay offline regression PASS")
 
 
+def legacy_flow_test():
+    order=list(AGENTS)
+    def event(a,text,k):return dict(agent=a,reply=text,id=k)
+    c,m,d=order
+    assert conversation_plan(order,[event(c,"hello","1")])["agent"]==m
+    assert conversation_plan(order,[event(c,"hello\n@STOP","1")])["status"]=="stopped"
+    assert conversation_plan(order,[event(c,"hello\n@YOU","1")])["detail"]=="@YOU"
+    first=event(c,"question\n@モガドール @Claude","1")
+    second=event(m,"answer\n@Claude","2")
+    third=event(d,"answer","3")
+    p=conversation_plan(order,[first,second]);assert p["agent"]==d and p["keys"]==["1"]
+    p=conversation_plan(order,[first,second,third]);assert p["agent"]==c and p["kind"]=="return" and p["keys"]==["2","3"]
+    p=conversation_plan(order,[first,second,third,event(c,"summary","4")]);assert p["agent"]==m and p["kind"]=="round"
+    p=conversation_plan(order,[event(c,"question\n@YOU @モガドール","1"),second]);assert p["detail"]=="@YOU"
+    assert mentions("example @STOP",order,c)==([],None)
+    assert mentions("~~~\n@STOP",order,c)==([],None)
+    print("Legacy conversation flow regression PASS")
+
 def room_test():
     import tempfile
+    legacy_flow_test()
     with tempfile.TemporaryDirectory() as tmp:
         db=Path(tmp)/"rooms.db";b=Bridge(db)
         epoch="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -779,6 +800,23 @@ def room_test():
                 urls[a]=grant["url"]
                 b.command(dict(op="ext_open_done",success=True,tab=tabs[a],**q),True)
             scan()
+        def finish(a,text,marker,previous=""):
+            j=next(j for j in b.active() if j["agent"]==a);i=j["id"]
+            def ext(op,**kw):
+                return b.command(dict(op=op,epoch=epoch,id=i,agent=a,url=urls[a],tab=tabs[a],**kw),True)
+            grant=ext("ext_claim")
+            ext("ext_draft",result=dict(status="filled",url=urls[a],marker=previous))
+            assert ext("ext_begin_send")["prompt"]==grant["prompt"]
+            ext("ext_sent",result=dict(status="sent_click"))
+            if home(urls[a]):
+                urls[a]="https://chatgpt.com/c/first" if a=="ChatGPT" else "https://muse.ai/thread/first"
+                scan()
+            result=dict(status="ok",url=urls[a],marker=marker,matched=True,replyId="reply-"+marker,reply=text,complete=True,busy=False)
+            ext("ext_observe",result=result)
+            b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
+            ext("ext_observe",result=result)
+            assert b.row(i)["state"]=="COMPLETE"
+            return i,grant["prompt"]
         scan();one="a"*32;two="b"*32;batch="c"*32
         r=b.command(dict(op="room_create",room=one,agents=list(urls),title=""))
         assert len(r["room"]["members"])==2 and not any(m["ready"] for m in r["room"]["members"])
@@ -786,62 +824,49 @@ def room_test():
         assert all(m["ready"] for m in b.room_state(one)["room"]["members"])
         req=dict(op="room_submit",room=one,id=batch,text="hello",targets=list(urls))
         b.command(req);b.command(req)
-        assert len(b.active())==2 and len(b.room_state(one)["history"])==1
+        assert len(b.active())==1 and b.active()[0]["agent"]=="ChatGPT"
+        assert len(b.room_state(one)["history"])==1
         reject(lambda:b.command(dict(req,targets=["Claude"])))
         reject(lambda:b.command(dict(req,text="other")))
-        for a in urls:
-            j=next(j for j in b.active() if j["agent"]==a);i=j["id"]
-            def ext(op,**kw):
-                return b.command(dict(op=op,epoch=epoch,id=i,agent=a,url=urls[a],tab=tabs[a],**kw),True)
-            ext("ext_claim");ext("ext_draft",result=dict(status="filled",url=urls[a],marker=""))
-            ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
-            urls[a]="https://chatgpt.com/c/first" if a=="ChatGPT" else "https://muse.ai/thread/first"
-            scan()
-            reply=dict(status="ok",url=urls[a],marker="post-"+a,matched=True,replyId="reply-"+a,reply="answer",complete=True,busy=False)
-            ext("ext_observe",result=reply)
-            b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
-            ext("ext_observe",result=reply)
-            assert b.row(i)["state"]=="COMPLETE"
+        i,prompt=finish("ChatGPT","answer","post-g")
+        assert "[YOU]\nhello" in prompt
+        preview=b.round_preview(one)
+        assert preview["status"]=="ready" and preview["agent"]=="モガドール"
+        assert "[YOU]\nhello" in preview["text"] and "[ChatGPT]\nanswer" in preview["text"]
+        reject(lambda:b.command(dict(op="round_next",room=one,id="f"*32)))
+        token=preview["token"]
+        b.command(dict(op="round_next",room=one,id=token))
+        b.command(dict(op="round_next",room=one,id=token))
+        assert len(b.active())==1 and b.active()[0]["agent"]=="モガドール"
+        assert b.round_preview(one)["status"]=="waiting"
+        _,prompt=finish("モガドール","next answer","post-m")
+        assert prompt==preview["text"]
+        assert b.round_preview(one)["agent"]=="ChatGPT"
+        assert "[モガドール]\nnext answer" in b.round_preview(one)["text"]
+        assert b.round_preview(one)["text"].count("【発言指示】")==1
         saved=dict(urls)
-        assert b.members(one)==saved
-        assert b.room_state(one)["room"]["title"]=="hello"
+        assert b.members(one)==saved and b.room_state(one)["room"]["title"]=="hello"
+        # An old unfinished job must not prevent navigation or a new submission.
+        token2=b.round_preview(one)["token"]
+        b.command(dict(op="round_next",room=one,id=token2))
+        old=b.active()[0]["id"];b.update(old,state="UNCERTAIN")
         b.command(dict(op="room_create",room=two,agents=["ChatGPT"],title="Second"))
         nav()
         assert urls["ChatGPT"]==NEW_URL["ChatGPT"]
         assert b.room_state(two)["history"]==[]
         reject(lambda:b.command(dict(req,id="d"*32)))
         reject(lambda:b.command(dict(op="room_stop",room=two,id=i)))
-        b.command(dict(op="room_open",room=one));nav()
-        assert urls==saved and all(m["ready"] for m in b.room_state(one)["room"]["members"])
-        assert len(b.room_state(one)["history"][0]["jobs"])==2
-        preview=b.round_preview(one)
-        assert preview["status"]=="ready" and preview["agent"]=="ChatGPT" and "[モガドール]" in preview["text"]
-        reject(lambda:b.command(dict(op="round_next",room=one,id="f"*32)))
-        token=preview["token"]
-        b.command(dict(op="round_next",room=one,id=token))
-        b.command(dict(op="round_next",room=one,id=token))
+        b.command(dict(op="room_submit",room=two,id="e"*32,text="fresh",targets=["ChatGPT"]))
         assert len(b.active())==1 and b.active()[0]["agent"]=="ChatGPT"
-        assert b.round_preview(one)["status"]=="waiting"
-        j=b.active()[0];a=j["agent"];i=j["id"]
-        grant=ext("ext_claim")
-        assert grant["prompt"]==preview["text"] and "[YOU]\nhello" in grant["prompt"] and "[モガドール]\nanswer" in grant["prompt"]
-        ext("ext_draft",result=dict(status="filled",url=urls[a],marker="post-"+a))
-        assert ext("ext_begin_send")["prompt"]==grant["prompt"]
-        ext("ext_sent",result=dict(status="sent_click"))
-        result=dict(status="ok",url=urls[a],marker="round-post",matched=True,replyId="round-reply",reply="next answer",complete=True,busy=False)
-        ext("ext_observe",result=result)
-        b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
-        ext("ext_observe",result=result)
-        assert b.row(i)["state"]=="COMPLETE"
-        assert b.round_preview(one)["agent"]=="モガドール" and b.round_preview(one)["status"]=="ready"
-        assert "[ChatGPT]\nnext answer" in b.round_preview(one)["text"]
-        assert b.round_preview(one)["text"].count("【今回の発言指示】")==1
-        token2=b.round_preview(one)["token"]
-        b.command(dict(op="round_stop",room=one))
-        reject(lambda:b.command(dict(op="round_next",room=one,id=token2)))
+        fresh=b.active()[0]["id"]
+        b.command(dict(op="room_open",room=one));nav()
+        assert b.row(fresh)["state"]=="STOPPED"
+        assert urls==saved and all(m["ready"] for m in b.room_state(one)["room"]["members"])
+        assert len(b.room_state(one)["history"][0]["jobs"])==1
         assert b.round_preview(one)["status"]=="stopped"
+        b.command(dict(op="round_stop",room=one))
         b.db.close();b=Bridge(db)
-        assert b.members(one)==saved and len(b.room_state(one)["history"])==2
+        assert b.members(one)==saved and len(b.room_state(one)["history"])==3
         assert b.round_preview(one)["status"]=="stopped"
         assert b.active_room is None
         b.db.close()
