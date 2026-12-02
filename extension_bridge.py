@@ -89,11 +89,11 @@ class Bridge:
         if not ext and op=="state":return self.state()
         if ext and op=="ext_scan":return self.scan(d)
         if ext and (d.get("epoch")!=self.epoch or self.epoch is None or time.monotonic()-self.seen>=15):raise ValueError("Extension offline")
-        if not ext and op not in ("draft","approve","stop"):raise ValueError("Invalid operation")
+        if not ext and op not in ("submit","draft","approve","stop"):raise ValueError("Invalid operation")
         i=d.get("id")
         if not isinstance(i,str) or not re.fullmatch("[a-f0-9]{32}",i):raise ValueError("Invalid ID")
         j=self.row(i)
-        if not ext and op=="draft":
+        if not ext and op in ("submit","draft"):
             a=d.get("agent");p=d.get("text")
             if a not in AGENTS or not isinstance(p,str) or not p.strip() or len(p)>16000:raise ValueError("Invalid prompt")
             if j:
@@ -103,7 +103,9 @@ class Bridge:
             if self.epoch is None or time.monotonic()-self.seen>=15 or len(self.tabs[a])!=1:raise ValueError("Open exactly one supported conversation tab for this AI")
             t=self.tabs[a][0]
             with self.db:
-                self.db.execute("INSERT INTO jobs(id,agent,prompt,state,created,url,detail) VALUES(?,?,?,'DRAFT',?,?,?)",(i,a,p,time.time(),t["url"],"投稿許可待ち"))
+                now=time.time()
+                direct=op=="submit"
+                self.db.execute("INSERT INTO jobs(id,agent,prompt,state,created,url,deadline,detail) VALUES(?,?,?,?,?,?,?,?)",(i,a,p,"QUEUED" if direct else "DRAFT",now,t["url"],now+300 if direct else None,"投稿受付済み。処理待ち" if direct else "投稿許可待ち"))
                 self.db.execute("INSERT INTO extension_jobs VALUES(?,?)",(i,t["tab"]))
             return self.state()
         if not j:raise ValueError("Job not found")
@@ -301,6 +303,33 @@ def test():
         ext("ext_begin_send");ext("ext_sent",result=dict(status="sent_click"))
         b.command(dict(op="ext_scan",epoch=epoch,tabs=[dict(agent=a,url=u,tab=2)]),True)
         assert b.row(i)["state"]=="UNCERTAIN"
+        # One explicit submit atomically creates and queues the job.
+        b.command(dict(op="stop",id=i))
+        scan()
+        i="1"*32
+        request=dict(op="submit",id=i,agent=a,text="direct submit")
+        b.command(request)
+        assert b.row(i)["state"]=="QUEUED" and b.row(i)["deadline"]>time.time()
+        b.command(request)
+        assert len(scan()["jobs"])==1
+        reject(lambda:b.command(dict(request,text="different")))
+        reject(lambda:b.command(dict(request,id="2"*32)))
+        ext("ext_claim")
+        b.command(request)
+        assert b.row(i)["state"]=="DRAFTING"
+        reject(lambda:ext("ext_claim"))
+        ext("ext_draft",result=dict(status="filled",url=u,marker="post"))
+        ext("ext_begin_send")
+        ext("ext_sent",result=dict(status="sent_click"))
+        b.command(request)
+        assert b.row(i)["state"]=="WAITING"
+        r=dict(status="ok",url=u,marker="newpost",replyId="newreply",reply="answer",matched=True,complete=True,busy=False)
+        ext("ext_observe",result=r)
+        b.candidates[i]=(b.candidates[i][0],time.monotonic()-2)
+        ext("ext_observe",result=r)
+        assert b.row(i)["state"]=="COMPLETE"
+        b.command(request)
+        assert b.row(i)["state"]=="COMPLETE"
         assert not route(a,"https://accounts.google.com/")
         assert not route(a,"https://chatgpt.com.evil/")
         b.db.close()
