@@ -3,6 +3,8 @@
 import json
 import os
 import socketserver
+import re
+import secrets
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -12,18 +14,19 @@ STATE = Path("/var/lib/colosseum-engine")
 SOCKET = "/run/colosseum-engine/control.sock"
 URL = "http://fixture.invalid/"
 FIXTURE = """<!doctype html><meta charset="utf-8"><title>COLOSSEUM ENGINE</title>
-<style>body{background:#10141c;color:#e3e8f0;font:24px system-ui;padding:36px}</style>
+<style>body{background:#10141c;color:#e3e8f0;font:20px system-ui;padding:20px;margin:0}input,button{font:inherit;padding:12px;margin:4px;max-width:90%}#reply{overflow-wrap:anywhere}section{margin-top:32px;padding:20px;border:1px solid #62718a;min-height:440px}</style>
 <h1>COLOSSEUM / OFFLINE</h1><p id="slot"></p><p id="count"></p>
-<script>let n=+(localStorage.getItem('opens')||0)+1;localStorage.setItem('opens',n);document.querySelector('#count').textContent='Profile loads: '+n;</script>"""
-VERSION = "0.1.0"
+<input id="input" placeholder="文字入力テスト"><button id="send">SEND</button><p id="reply">ACK: --</p><section>SCROLL TEST / 下へスクロール</section><section id="bottom">BOTTOM / 到達成功</section>
+<script>document.querySelector('#send').onclick=()=>document.querySelector('#reply').textContent='ACK: '+document.querySelector('#input').value;document.querySelector('#input').onkeydown=e=>{if(e.key==='Enter')document.querySelector('#send').click()};let n=+(localStorage.getItem('opens')||0)+1;localStorage.setItem('opens',n);document.querySelector('#count').textContent='Profile loads: '+n;</script>"""
+VERSION = "0.2.0"
 
 class Engine:
     def __init__(self, p):
         self.p=p
-        self.slots={i:dict(desired=False,ctx=None,page=None,state="STOPPED",loads=None,restarts=0,failures=0,next_retry=0,error="",started=None) for i in range(1,5)}
+        self.slots={i:dict(desired=False,ctx=None,page=None,state="STOPPED",loads=None,restarts=0,failures=0,next_retry=0,error="",started=None,width=720,height=480,frame=None) for i in range(1,5)}
     def close(self,s):
         ctx=s["ctx"]
-        s["ctx"]=s["page"]=None
+        s["ctx"]=s["page"]=s["frame"]=None
         if ctx:
             try: ctx.close()
             except Exception: pass
@@ -32,7 +35,7 @@ class Engine:
         self.close(s)
         s["state"]="STARTING"
         try:
-            ctx=self.p.chromium.launch_persistent_context(str(STATE/("slot-"+str(i))),headless=True,chromium_sandbox=False,timeout=15000,viewport={"width":720,"height":480},service_workers="block")
+            ctx=self.p.chromium.launch_persistent_context(str(STATE/("slot-"+str(i))),headless=True,chromium_sandbox=False,timeout=15000,viewport={"width":s["width"],"height":s["height"]},service_workers="block")
             s["ctx"]=ctx
             def route(r):
                 if r.request.url==URL and r.request.is_navigation_request():
@@ -83,26 +86,75 @@ class Engine:
                 self.launch(i)
     def status(self):
         return {"version":VERSION,"scope":"offline fixture only","slots":[dict(slot=i,state=s["state"],desired=s["desired"],profile_loads=s["loads"],restarts=s["restarts"],error=s["error"],uptime_s=int(time.monotonic()-s["started"]) if s["state"]=="RUNNING" else 0) for i,s in self.slots.items()]}
+    def input(self,i,data):
+        s=self.slots[i]
+        if s["state"]!="RUNNING": raise ValueError("slot not running")
+        page=s["page"]
+        kind=data.get("kind")
+        if kind not in ("tap","text","key","scroll","resize"):
+            raise ValueError("Invalid action")
+        if data.get("frame")!=s["frame"] or not s["frame"]:
+            raise ValueError("Stale frame")
+        def integer(name,lo,hi):
+            v=data.get(name)
+            if type(v) is not int or not lo<=v<=hi: raise ValueError(name)
+            return v
+        if kind=="tap":
+            x=integer("x",0,s["width"]-1); y=integer("y",0,s["height"]-1)
+            page.mouse.click(x,y)
+        elif kind=="text":
+            v=data.get("text")
+            if not isinstance(v,str) or not 1<=len(v)<=500: raise ValueError("text")
+            page.keyboard.insert_text(v)
+        elif kind=="key":
+            key=data.get("key")
+            if key not in ("Enter","Backspace","Tab","Escape","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Home","End"): raise ValueError("key")
+            page.keyboard.press(key)
+        elif kind=="scroll":
+            delta=integer("delta",-1200,1200)
+            page.mouse.move(s["width"]//2,s["height"]//2)
+            page.mouse.wheel(0,delta)
+        elif kind=="resize":
+            w=integer("width",320,1200); h=integer("height",320,1200)
+            page.set_viewport_size({"width":w,"height":h})
+            s.update(width=w,height=h)
+        s["frame"]=None
+        return {"ok":True}
+
     def screenshot(self,i):
         s=self.slots[i]
         if s["state"]!="RUNNING": raise ValueError("slot not running")
-        return s["page"].screenshot(timeout=5000)
+        return s["page"].screenshot(timeout=5000,scale="css")
+
+    def frame(self,i):
+        png=self.screenshot(i)
+        token=secrets.token_hex(16)
+        self.slots[i]["frame"]=token
+        return png,token
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def setup(self):
         super().setup()
         self.connection.settimeout(5)
-    def send(self,code,data,kind="application/json"):
+    def send(self,code,data,kind="application/json",frame=None):
         if isinstance(data,dict): data=json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type",kind)
         self.send_header("Content-Length",str(len(data)))
+        if frame: self.send_header("X-Frame-Token",frame)
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
         e=self.server.engine
         if self.path=="/status": self.send(200,e.status()); return
+        match=re.fullmatch(r"/frame/([1-4])",self.path)
+        if match:
+            try:
+                png,token=e.frame(int(match[1]))
+                self.send(200,png,"image/png",frame=token)
+            except Exception: self.send(409,{"error":"Frame unavailable"})
+            return
         for i in range(1,5):
             if self.path=="/shot/"+str(i):
                 try: self.send(200,e.screenshot(i),"image/png")
@@ -110,6 +162,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.send(404,{"error":"Not found"})
     def do_POST(self):
+        match=re.fullmatch(r"/input/([1-4])",self.path)
+        if match:
+            try:
+                n=int(self.headers.get("Content-Length","0"))
+                if not 0<n<=4096 or self.headers.get("Content-Type")!="application/json": raise ValueError()
+                data=json.loads(self.rfile.read(n))
+                if not isinstance(data,dict): raise ValueError()
+                self.send(200,self.server.engine.input(int(match[1]),data))
+            except ValueError: self.send(409,{"error":"Invalid input or stale frame"})
+            except Exception: self.send(503,{"error":"Input failed"})
+            return
         if self.headers.get("Content-Length","0")!="0":
             self.send(400,{"error":"No body allowed"}); return
         for i in range(1,5):
