@@ -506,3 +506,7 @@ jobs:
           node --check live_adapters.js
           python3 -m py_compile live_browser.py arena.py
           python3 test_live_relay.py
+      - name: Check generated Live Arena JavaScript syntax
+        run: |
+          bash -n upgrade-live-ui.sh
+          python3 -c 'import arena,re; print(re.search(r"<script[^>]*>(.*?)</script>",arena.LIVE_PAGE,re.S).group(1))' | node --check
