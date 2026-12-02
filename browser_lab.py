@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import tempfile
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -148,6 +149,46 @@ async def run(url):
                 await asyncio.gather(task,return_exceptions=True)
         finally:
             await b.close()
+        b=await p.chromium.launch(**args)
+        try:
+            session=await b.new_browser_cdp_session()
+            disconnected=asyncio.Event()
+            b.on("disconnected",lambda _: disconnected.set())
+            async def crash_browser():
+                try:
+                    await session.send("Browser.crash")
+                except Exception:
+                    pass
+            task=asyncio.create_task(crash_browser())
+            try:
+                await asyncio.wait_for(disconnected.wait(),10)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+        finally:
+            if b.is_connected():
+                await b.close()
+        fresh=await p.chromium.launch(**args)
+        try:
+            page=await fresh.new_page()
+            await page.goto(url)
+            assert await page.title()=="COLOSSEUM LAB"
+            result("browser_recovery",True,"Browser crash detected; fresh instance launched")
+        finally:
+            await fresh.close()
+
+def finalize():
+    service_result=os.environ.get("SERVICE_RESULT","unknown")
+    if service_result=="success":
+        return
+    try:
+        data=json.loads(REPORT.read_text())
+        if isinstance(data,dict):
+            RESULT.update(data)
+    except (OSError,ValueError):
+        pass
+    RESULT["state"]="FAIL"
+    result("systemd",False,"Service result: "+service_result)
 
 def main():
     RESULT["started_at"]=now()
@@ -168,4 +209,7 @@ def main():
         save()
 
 if __name__=="__main__":
-    main()
+    if sys.argv[1:]==["--finalize"]:
+        finalize()
+    else:
+        main()
