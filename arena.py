@@ -474,22 +474,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): return
         u=urlsplit(self.path)
-        if u.path=="/" and not u.query:
-            n=secrets.token_hex(16)
-            self.send(200,PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF),"text/html; charset=utf-8",nonce=n)
-        elif u.path in ("/live","/live-legacy") and not u.query:
-            n=secrets.token_hex(16)
-            desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
-            page=(ROOM_PAGE if u.path=="/live" else LIVE_PAGE).replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
-            self.send(200,page,"text/html; charset=utf-8",nonce=n)
+        if u.path=="/api/session" and not u.query:
+            self.send(200,{"ok":True,"csrf":CSRF})
+        elif u.path in ("/","/live","/live-legacy","/manual") and not u.query:
+            self.send(404,{"error":"COLOSSEUM Androidアプリを使用してください"})
         elif u.path=="/api/live" and not u.query:
             try: self.send(200,live_request({"op":"state"}))
             except (OSError,ValueError): self.send(503,{"ok":False,"error":"Live browser unavailable"})
-        elif u.path=="/manual" and not u.query:
-            n=secrets.token_hex(16)
-            desktop="http://"+HOST.split(":")[0]+":8770/vnc.html"
-            page=MANUAL_PAGE.replace("__NONCE__",n).replace("__CSRF__",CSRF).replace("__DESKTOP__",desktop)
-            self.send(200,page,"text/html; charset=utf-8",nonce=n)
         elif u.path=="/api/manual":
             try:
                 q=parse_qs(u.query,max_num_fields=1)
