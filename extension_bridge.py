@@ -161,6 +161,33 @@ class Bridge:
             self.update(i,state="COMPLETE",reply_id=rid,reply=reply,detail="投稿・回答照合完了")
             self.candidates.pop(i,None);return {"ok":True}
         raise ValueError("Invalid extension operation")
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(8)
+        try:
+            raw=self.rfile.readline(MAX+1)
+            if len(raw)>MAX or not raw.endswith(b"\n"):raise ValueError("Invalid request")
+            d=json.loads(raw)
+            if not isinstance(d,dict):raise ValueError("Invalid request")
+            _,uid,_=struct.unpack("3i",self.connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
+            ext=str(d.get("op","")).startswith("ext_")
+            if ext and uid!=os.getuid():raise ValueError("Extension peer rejected")
+            r=self.server.bridge.command(d,ext)
+        except ValueError as e:r={"ok":False,"error":str(e)}
+        except Exception:r={"ok":False,"error":"Bridge operation failed"}
+        try:self.wfile.write(json.dumps(r,ensure_ascii=False).encode()+b"\n")
+        except OSError:pass
+def server():
+    p=Path(SOCK)
+    if p.exists():
+        if not p.is_socket():raise RuntimeError("Invalid socket")
+        p.unlink()
+    try:
+        with socketserver.UnixStreamServer(SOCK,Handler) as s:
+            os.chmod(SOCK,0o660)
+            s.bridge=Bridge()
+            s.serve_forever()
+    finally:p.unlink(missing_ok=True)
 def native():
     if len(sys.argv)<2 or sys.argv[1]!=ORIGIN:raise SystemExit("Origin rejected")
     f=sys.stdin.buffer
@@ -238,3 +265,8 @@ def test():
         b.db.close()
     print("Extension automated relay offline regression PASS")
 
+
+if __name__=="__main__":
+    if sys.argv[1:]==["--server"]:server()
+    elif sys.argv[1:]==["--test"]:test()
+    else:native()
